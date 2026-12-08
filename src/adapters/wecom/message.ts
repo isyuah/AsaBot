@@ -86,7 +86,7 @@ type OutgoingPart = { body: SendMsgBody; message: Message } | { media: MediaSegm
 
 function textToMarkdown(text: string): string {
   return text
-    .replace(/[\\`*_{}[\]()#+\-.!|>~<]/g, '\\$&')
+    .replace(/[\\`*_{}[\]()#+\-.!|>~<$]/g, '\\$&')
     .replace(/\r\n?/g, '\n')
     .replace(/(?<!\n)\n(?!\n)/g, '  \n')
 }

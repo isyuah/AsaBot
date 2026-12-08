@@ -696,6 +696,7 @@ describe('official WeCom SDK transport', () => {
     const markdown = '**answer**\n\n- first\n- second'
     await session.reply(seg.markdown(markdown))
     await session.reply(seg.text('first\r\n*second*\r\n\r\nthird\nfourth'))
+    await session.reply(seg.text('余额: $1629.97  |  累计消耗: $695.03'))
     await session.reply('push\nnext line', { quote: false })
     expect(frames.slice(1)).toEqual(
       expect.arrayContaining([
@@ -708,6 +709,14 @@ describe('official WeCom SDK transport', () => {
           cmd: WsCmd.RESPONSE,
           headers: { req_id: 'wire-reply' },
           body: { msgtype: 'markdown', markdown: { content: 'first  \n\\*second\\*\n\nthird  \nfourth' } },
+        }),
+        expect.objectContaining({
+          cmd: WsCmd.RESPONSE,
+          headers: { req_id: 'wire-reply' },
+          body: {
+            msgtype: 'markdown',
+            markdown: { content: '余额: \\$1629\\.97  \\|  累计消耗: \\$695\\.03' },
+          },
         }),
         expect.objectContaining({
           cmd: WsCmd.SEND_MSG,
