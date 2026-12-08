@@ -230,6 +230,22 @@ const config = z.object({
 
 省略 `consumes` 会列出所有已发现的插件。必需和可选服务依赖都能匹配。全局、机器人和群组配置保存的都是插件名；所选插件卸载后，原值仍保留并标记为不可用。运行时可以用 `ctx.plugins.get(name)` 判断它是否仍在目录中。
 
+字符串或字符串数组字段也可以显示为会话目标选择器：
+
+```ts
+const config = z.object({
+  target: z.string().meta({
+    title: '通知目标',
+    'x-asabot-options': { source: 'targets' },
+  }),
+  targets: z.array(z.string().meta({
+    'x-asabot-options': { source: 'targets' },
+  })).default([]),
+})
+```
+
+选项来自机器人、群组和最近会话，支持搜索；加 `platform` 可只列出某个平台的目标。选择器仍允许手动输入完整的 `platform[:selfId]:type:id`。
+
 ### 插件凭据
 
 插件可通过 `credentials` 声明用途；每个用途提供稳定的 ID、面板显示标题和可选说明。面板可以按用途生成或导入多个凭据，也可以查看和撤销。框架生成的值是 32 字节随机值的 base64url 编码；导入值和密文都不写入普通日志，插件凭据使用 AES-GCM 加密后存入 SQLite，主密钥保存于 `data/plugin-credentials.key`。备份插件凭据时，必须同时保留这个主密钥；带有凭据密文但缺少密钥或密钥损坏的数据库不能解密凭据，也不能继续添加新凭据。

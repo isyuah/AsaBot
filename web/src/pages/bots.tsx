@@ -3,6 +3,7 @@ import {
   Badge,
   Button,
   Card,
+  CopyButton,
   cn,
   Dialog,
   EmptyState,
@@ -12,6 +13,7 @@ import {
   Input,
   PageHeader,
   Segmented,
+  Select,
   Skeleton,
   stagger,
   staggerItem,
@@ -29,6 +31,7 @@ import { groupPath } from '../lib/groups.ts'
 import { botDisplayName, botPath } from '../lib/management.ts'
 import { isValidId } from '../lib/platform.ts'
 import { Link, navigate, usePath } from '../lib/router.tsx'
+import { useKnownTargets } from '../lib/target-options.ts'
 import type { BotCapabilities, BotView, ChannelTarget } from '../lib/types.ts'
 import { BotDetailPage } from './bot-detail.tsx'
 import { ConnectionsPage, RobotTabs } from './connections.tsx'
@@ -236,6 +239,11 @@ export function GroupList({ bot, onSend }: { bot: BotView; onSend: (groupId: str
               >
                 群设置
               </Link>
+              <CopyButton
+                value={`${bot.platform}:${bot.selfId}:group:${group.groupId}`}
+                label={`复制 ${group.groupName} 的会话目标`}
+                className="shrink-0"
+              />
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -264,9 +272,29 @@ export function SendDialog({
   const [id, setId] = useState('')
   const [text, setText] = useState('')
   const [lastState, setLastState] = useState(state)
+  const [recentPick, setRecentPick] = useState<string | undefined>(undefined)
+  const known = useKnownTargets(state !== null)
+  const recentOptions = useMemo(() => {
+    const seen = new Set<string>()
+    return known.targets
+      .filter(
+        (target) =>
+          target.platform === state?.bot.platform &&
+          target.selfId === state?.bot.selfId &&
+          !target.value.includes('-thread:'),
+      )
+      .filter((target) => {
+        const key = `${target.type}:${target.id}`
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+      })
+      .map((target) => ({ value: `${target.type}:${target.id}`, label: target.label }))
+  }, [known.targets, state?.bot.platform, state?.bot.selfId])
   if (state !== lastState) {
     // Prefill when the dialog opens for a specific target.
     setLastState(state)
+    setRecentPick(undefined)
     if (state?.target) {
       setType(state.target.type)
       setId(state.target.id)
@@ -310,17 +338,41 @@ export function SendDialog({
       <form onSubmit={submit} className="space-y-4">
         <Segmented
           value={type}
-          onChange={setType}
+          onChange={(next) => {
+            setType(next)
+            setRecentPick(undefined)
+          }}
           options={[
             { value: 'group', label: '群聊' },
             { value: 'private', label: '私聊' },
           ]}
         />
+        {recentOptions.length > 0 && (
+          <Field label="最近会话" htmlFor="send-recent" hint="选择后自动填入类型和 ID，也可以继续手动修改">
+            <Select
+              id="send-recent"
+              className="w-full"
+              value={recentPick}
+              placeholder="从最近会话选择"
+              options={recentOptions}
+              onValueChange={(value) => {
+                const [nextType, ...rest] = value.split(':')
+                if (nextType !== 'group' && nextType !== 'private') return
+                setRecentPick(value)
+                setType(nextType)
+                setId(rest.join(':'))
+              }}
+            />
+          </Field>
+        )}
         <Field label={type === 'group' ? '群 ID' : '用户 ID'} htmlFor="send-id">
           <Input
             id="send-id"
             value={id}
-            onChange={(event) => setId(event.target.value)}
+            onChange={(event) => {
+              setId(event.target.value)
+              setRecentPick(undefined)
+            }}
             className="font-mono"
           />
         </Field>

@@ -498,6 +498,7 @@ export default definePlugin({
 - `definePlugin` 中的 `name` 是插件的权威名称，同名插件重复出现时，后发现的那个标记为 `failed`。
 - 热重载通过“入口文件路径 → 插件名”的映射定位插件。
 - 插件目录只取每个名称的唯一条目，包含停用和加载失败的插件，不含配置、路径和错误详情；`provides` 表示当前注册的服务。配置表单使用同一个目录解析字符串字段上的 `x-asabot-options: { source: 'plugins', consumes?: string }`；`consumes` 匹配必需或可选依赖，保存时保留插件名和已失效的旧值。
+- 配置表单还支持 `x-asabot-options: { source: 'targets', platform?: string }`：字符串或字符串数组字段渲染为会话目标选择器，选项来自机器人、群组和最近会话；`platform` 可限定平台，未知目标仍可手动输入完整 `platform[:selfId]:type:id`。
 
 **按群开关与黑白名单**（替换 M2 中的默认钩子）
 - 群的标识 `groupKey` 为 `${platform}:${selfId}:group:${groupId}`，隶属于指定机器人。私聊事件不受按群开关影响。带 groupId 的通知事件同样受按群开关约束。

@@ -91,7 +91,9 @@ export function createAdminPlugin(app: App) {
         .action(({ session }) =>
           [
             `平台：${session.platform}`,
+            `当前会话：${session.channelKey}`,
             `机器人 ID：${session.selfId}`,
+            ...(session.groupId ? [`群 ID：${session.groupId}`] : []),
             `用户 ID：${session.userId}`,
             `机器人管理员：${session.isBotAdmin ? '是' : '否'}`,
             `框架管理员：${session.isSuperuser ? '是' : '否'}`,

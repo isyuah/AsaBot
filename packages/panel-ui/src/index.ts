@@ -1,5 +1,6 @@
 export { Avatar } from './avatar.tsx'
 export { CompatibilityInfo } from './compatibility-info.tsx'
+export { CopyButton } from './copy-button.tsx'
 export { DeliveryFailureDetails } from './delivery-failure.tsx'
 export { formatClock, formatNumber, levelName, levelStyle, logLevels } from './format.ts'
 export { Logo } from './logo.tsx'
@@ -9,12 +10,14 @@ export { PluginPageLayout } from './plugin-page-layout.tsx'
 export { PanelUIProvider } from './provider.tsx'
 export { ListControl, SchemaForm, type SchemaOptions, type SchemaOptionsResolver } from './schema-form.tsx'
 export { Segments } from './segments.tsx'
+export { TargetListControl, TargetPicker } from './target-picker.tsx'
 export { TraceView } from './trace-view.tsx'
 export type {
   DeliveryFailure,
   DispatchTrace,
   JsonSchema,
   LogRecord,
+  SchemaOption,
   SchemaOptionSource,
   Segment,
   StatsPoint,

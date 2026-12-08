@@ -2,6 +2,7 @@ import {
   Badge,
   Button,
   Card,
+  CopyButton,
   cn,
   EmptyState,
   ErrorState,
@@ -228,6 +229,7 @@ function GroupSheet({
         group ? (
           <span className="flex items-center gap-2">
             <span className="font-mono">{group.groupId}</span>
+            <CopyButton value={group.groupKey} label="复制群目标" />
             <span>{platformName(group.platform)}</span>
           </span>
         ) : undefined

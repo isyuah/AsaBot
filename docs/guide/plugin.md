@@ -254,6 +254,24 @@ const config = z.object({
 - 保存的是插件名；所选插件卸载后原值保留，面板会标记为不可用。
 - 运行时用 `ctx.plugins.get(name)` 判断插件是否仍在目录中。
 
+字符串或字符串数组字段也可以显示为会话目标选择器：
+
+```ts
+const config = z.object({
+  target: z.string().meta({
+    title: '通知目标',
+    'x-asabot-options': { source: 'targets' },
+  }),
+  targets: z.array(z.string().meta({
+    'x-asabot-options': { source: 'targets' },
+  })).default([]),
+})
+```
+
+- 选项来自机器人、群组和最近会话，支持搜索；`platform` 可只列出某个平台的目标。
+- 选择器仍允许手动输入完整的 `platform[:selfId]:type:id`；数组字段把元数据放在 `items` 的 schema 上。
+- 目标字段仍按普通字符串保存，插件按 `ctx.config` / `ctx.configFor` 读取即可。
+
 ### 查询其他插件
 
 ```ts
