@@ -390,6 +390,24 @@ await session.send(message) // 不支持按钮时降级为“打开: https://exa
 
 `seg.button('执行', { command: '/help' })` 创建命令按钮，不支持时降级为“执行：发送 /help”。
 
+### 入站媒体
+
+消息中的附件通过 `session.media` 按需枚举和读取，不需要插件解析平台字段。命令图片参数保留原消息中的媒体引用：
+
+```ts
+ctx.command('inspect <image:image>').action(async ({ session, args, signal }) => {
+  const image = await session.media.read(args.image, {
+    maxBytes: 8 * 1024 * 1024,
+    signal,
+  })
+  return `收到 ${image.mediaType} 图片，共 ${image.size} 字节`
+})
+```
+
+`session.media.list({ source: 'message' | 'reply' | 'all', kind })` 返回当前消息或引用消息中的附件引用；默认只枚举当前消息，不会下载。`read(refOrSegment, options)` 返回字节、MIME 类型、文件名和实际大小。引用消息只展开一层，框架会核对其聊天和话题归属。`open(refOrSegment, options)` 返回带 `chunks` 和 `close()` 的读取器，提前结束循环、处理器结束或取消时会关闭资源。OneBot 和飞书可以直接分块下载，企业微信和微信需先完成解密或转码后再交付分块。
+
+缺省总超时为 30 秒、单个附件最多 20 MiB，适配器可设置更低的平台上限。`options` 可传 `signal`、`timeout`、`maxBytes` 和 `format: 'original' | 'wav'`。WAV 转换只在支持该能力的机器人上可用。错误使用 `MediaError.code`，包括 `UNSUPPORTED`、`INVALID_REF`、`EXPIRED`、`UNAVAILABLE`、`TOO_LARGE`、`TIMEOUT`、`DECODE_FAILED` 和 `DOWNLOAD_FAILED`。
+
 ### 主动发送
 
 `Target` 包含 `platform`、`type`、`id` 和可选的 `selfId`、`thread`。`session.target` 是当前会话的完整地址；要让后台任务发回飞书原话题，可以保存这个对象再交给 `ctx.send`。`formatTarget` 与 `parseTarget` 可在对象和字符串之间转换，普通会话格式为 `platform[:selfId]:type:id`，话题格式见 [飞书接入](docs/FEISHU.md#话题)。`targetSchema` 可用于插件配置。

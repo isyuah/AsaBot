@@ -54,7 +54,7 @@ ctx.command('识图 <image:image>').action(async ({ session, args, signal }) => 
 | --- | --- |
 | `session.media.list({ source?, kind?, signal? })` | 异步返回只读的 `MediaRef[]`。`source` 为 `message`、`reply` 或 `all`，默认正文。正文按消息顺序，引用按出现顺序，`all` 先正文再引用。枚举只解析引用和元数据。 |
 | `session.media.read(refOrSegment, options?)` | 接收当前会话取得的 `MediaRef` 或当前消息中的媒体段，包括 `<image:image>` 参数。返回 `{ data: Buffer, size, mediaType, name?, width?, height?, durationMs? }`。 |
-| `session.media.open(refOrSegment, options?)` | 返回包含 `chunks: AsyncIterable<Uint8Array>`、已知元数据和 `close()` 的一次性读取器。提前退出迭代、取消或关闭都释放底层资源。需要完整解密或转码的适配器在限制内缓冲后分块交付。 |
+| `session.media.open(refOrSegment, options?)` | 返回包含 `chunks: AsyncIterable<Uint8Array>`、已知元数据和 `close()` 的一次性读取器。OneBot 和飞书使用原生分块下载。企业微信和微信的解密或转码流程在限制内缓冲后分块交付。提前退出迭代、取消或关闭都释放底层资源。 |
 | `MediaReadOptions` | `signal?`、`timeout?`、`maxBytes?`、`format?: 'original' \| 'wav'`。缺省读取原件，WAV 只适用于明确支持转换的语音。 |
 
 `MediaRef` 公开种类、正文或引用来源、原消息 ID、可获得的文件名、大小、格式和到期时间。实际下载依据由适配器保存在当前连接中。消息段和引用通过会话内的来源映射解析，保留账号、连接代次、话题和原始段位置。命令分词、会话浅拷贝和引用还原都要保留这种关联。插件自行拼接的路径、网址、其他账号的句柄和历史反序列化段均视为无效引用。

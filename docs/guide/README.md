@@ -10,6 +10,7 @@
 | --- | --- |
 | 写出第一个插件 | [plugin.md](plugin.md#最小骨架) |
 | 加命令、事件、多轮对话 | [plugin.md](plugin.md#常用配方) |
+| 读取消息和引用中的附件 | [plugin.md](plugin.md#入站媒体) |
 | 存数据 | [plugin.md](plugin.md#kv-与迁移) |
 | 定时任务和持久任务 | [plugin.md](plugin.md#定时与持久任务) |
 | 提供服务或使用别人的服务 | [plugin.md](plugin.md#服务) |

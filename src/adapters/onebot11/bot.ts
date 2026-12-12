@@ -30,7 +30,7 @@ export interface OneBotApi {
   sendPrivateMsg(userId: string, content: Sendable): Promise<SendResult>
   sendGroupMsg(groupId: string, content: Sendable): Promise<SendResult>
   deleteMsg(messageId: string): Promise<void>
-  getMsg(messageId: string): Promise<OneBotMessageInfo>
+  getMsg(messageId: string, signal?: AbortSignal): Promise<OneBotMessageInfo>
   getLoginInfo(): Promise<UserInfo>
   getVersionInfo(): Promise<OneBotVersionInfo>
   getStrangerInfo(userId: string, noCache?: boolean): Promise<UserInfo>

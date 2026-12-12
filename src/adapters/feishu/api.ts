@@ -3,8 +3,10 @@ import type { AdapterHost } from '../../core/adapter.ts'
 import type { Bot, MessageTarget, MessageThread, SendResult } from '../../core/bot.ts'
 import { DeliveryAttempt, type DeliveryCode } from '../../core/delivery.ts'
 import { NotConnectedError } from '../../core/errors.ts'
-import type { Sendable } from '../../core/message/index.ts'
+import { MediaError, type Sendable } from '../../core/message/index.ts'
+import type { MediaSourceStream } from '../../core/message/media.ts'
 import { redactText } from '../../core/utils/redact.ts'
+import { bufferMediaStream } from '../media-source.ts'
 import type { FeishuCard, FeishuElement } from './cards.ts'
 import type { FeishuConfig } from './config.ts'
 import { decodeMessageResource, type FeishuMessageInfo, messageResource } from './message.ts'
@@ -291,12 +293,68 @@ export class FeishuClient {
     return z.object({ file_key: idSchema }).parse(result.data).file_key
   }
 
-  async download(messageId: string, key: string, type: 'image' | 'file'): Promise<Buffer> {
+  async download(
+    messageId: string,
+    key: string,
+    type: 'image' | 'file',
+    signal?: AbortSignal,
+    maxBytes?: number,
+  ): Promise<Buffer> {
     try {
-      return await this.transport.download(messageId, key, type)
+      return await this.transport.download(messageId, key, type, signal, maxBytes)
     } catch (error) {
-      throw new Error(redactText(error instanceof Error ? error.message : String(error), this.config))
+      if (error instanceof MediaError) throw error
+      if (error instanceof FeishuRequestError) {
+        throw new FeishuRequestError(
+          redactText(error.message, this.config),
+          error.platformCode,
+          error.status,
+          error.timeout,
+        )
+      }
+      const failure = transportFailure.safeParse(error).data
+      throw new FeishuRequestError(
+        redactText(error instanceof Error ? error.message : String(error), this.config),
+        envelope.safeParse(failure?.response?.data).data?.code,
+        failure?.response?.status,
+        failure?.name === 'TimeoutError' || failure?.code === 'ECONNABORTED' || failure?.code === 'ETIMEDOUT',
+      )
     }
+  }
+
+  async openDownload(
+    messageId: string,
+    key: string,
+    type: 'image' | 'file',
+    signal: AbortSignal,
+    maxBytes: number,
+  ): Promise<MediaSourceStream> {
+    try {
+      if (this.transport.openDownload)
+        return await this.transport.openDownload(messageId, key, type, signal, maxBytes)
+      return bufferMediaStream(await this.transport.download(messageId, key, type, signal, maxBytes))
+    } catch (error) {
+      if (error instanceof MediaError) throw error
+      if (error instanceof FeishuRequestError) {
+        throw new FeishuRequestError(
+          redactText(error.message, this.config),
+          error.platformCode,
+          error.status,
+          error.timeout,
+        )
+      }
+      const failure = transportFailure.safeParse(error).data
+      throw new FeishuRequestError(
+        redactText(error instanceof Error ? error.message : String(error), this.config),
+        envelope.safeParse(failure?.response?.data).data?.code,
+        failure?.response?.status,
+        failure?.name === 'TimeoutError' || failure?.code === 'ECONNABORTED' || failure?.code === 'ETIMEDOUT',
+      )
+    }
+  }
+
+  withSignal<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+    return this.transport.withSignal ? this.transport.withSignal(signal, work) : work()
   }
 
   async page<T>(

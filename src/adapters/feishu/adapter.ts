@@ -324,6 +324,7 @@ class Account {
           ...channel,
           messageId: message.message_id,
           userId: user,
+          mediaConversationId: message.chat_id,
           thread,
           time: z.coerce.number().finite().positive().parse(message.create_time),
           message: incomingMessage(
@@ -340,6 +341,11 @@ class Account {
           isSuperuser: this.host.isSuperuser({ platform: 'feishu', selfId: bot.selfId, userId: user }),
           isBotAdmin: this.host.isBotAdmin({ platform: 'feishu', selfId: bot.selfId, userId: user }),
           sentMessageIds: bot.sentMessageIds,
+          mediaReader: {
+            read: (source, options) => bot.readIncomingMedia(source, options),
+            open: (source, options) => bot.openIncomingMedia(source, options),
+          },
+          mediaMessageResolver: bot.resolveIncomingMediaMessage,
         },
         this.host.sessionServices,
       )

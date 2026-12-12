@@ -18,11 +18,25 @@ import { DeliveryAttempt, DeliveryError } from '../../core/delivery.ts'
 import { dispatchContext } from '../../core/dispatch/trace.ts'
 import { NotConnectedError, UnsupportedError } from '../../core/errors.ts'
 import type { Session } from '../../core/event/index.ts'
-import { isSegment, type Message, normalizeSendable, type Sendable, seg } from '../../core/message/index.ts'
+import {
+  isSegment,
+  MediaError,
+  type Message,
+  normalizeSendable,
+  type Sendable,
+  seg,
+} from '../../core/message/index.ts'
+import type {
+  MediaMessageResolver,
+  MediaReadOptions,
+  MediaReadSource,
+  MediaSourceStream,
+} from '../../core/message/media.ts'
 import { messageTargetSchema, threadSchema } from '../../core/target.ts'
 import { LruSet } from '../../core/utils/lru.ts'
 import { redactText } from '../../core/utils/redact.ts'
 import { constantTimeEqual } from '../../core/utils/security.ts'
+import { bufferMediaStream } from '../media-source.ts'
 import {
   chatMode,
   chatPath,
@@ -53,6 +67,17 @@ export interface FeishuBot extends Bot {
 }
 export function isFeishu(bot: Bot): bot is FeishuBot {
   return bot.platform === 'feishu' && 'feishu' in bot
+}
+
+function isMediaSourceStream(value: unknown): value is MediaSourceStream {
+  if (value === null || typeof value !== 'object' || !('close' in value) || typeof value.close !== 'function')
+    return false
+  const chunks = Reflect.get(value, 'chunks')
+  return (
+    chunks !== null &&
+    typeof chunks === 'object' &&
+    typeof Reflect.get(chunks, Symbol.asyncIterator) === 'function'
+  )
 }
 
 const sentSchema = threadFields
@@ -96,6 +121,7 @@ export const feishuCapabilities = {
     'getGroupMember',
     'getGroupMembers',
     'getMessage',
+    'media.read',
     'getForward',
     'kickMember',
     'deleteMessage',
@@ -616,6 +642,69 @@ export class FeishuBotImpl implements FeishuBot {
     const message = await this.getMessageResource(messageId)
     const channel = await this.resolveChannel(message.chat_id)
     return decodeMessageResource(message, channel.messageType)
+  }
+
+  async readIncomingMedia(
+    source: MediaReadSource,
+    options: Required<Pick<MediaReadOptions, 'format' | 'maxBytes' | 'signal'>>,
+  ): Promise<Buffer> {
+    if (options.format !== 'original') throw new MediaError('UNSUPPORTED')
+    const key = source.segment.data.file
+    if (!key) throw new MediaError('INVALID_REF')
+    try {
+      const type = source.segment.type === 'image' ? 'image' : 'file'
+      const bytes = await this.host.invokeApi(
+        { bot: this, method: 'feishu.downloadResource', args: [source.messageId, key, type] },
+        async (args) => {
+          const [messageId, fileKey, resourceType] = z
+            .tuple([idSchema, idSchema, z.enum(['image', 'file'])])
+            .parse(args)
+          return this.client.download(messageId, fileKey, resourceType, options.signal, options.maxBytes)
+        },
+      )
+      if (!Buffer.isBuffer(bytes)) throw new MediaError('DOWNLOAD_FAILED')
+      if (bytes.length > options.maxBytes) throw new MediaError('TOO_LARGE')
+      return bytes
+    } catch (error) {
+      if (options.signal.aborted) throw options.signal.reason
+      if (error instanceof MediaError) throw error
+      if (classifyFeishuSend(error)?.code === 'DELIVERY_TIMEOUT') throw new MediaError('TIMEOUT')
+      throw new MediaError('DOWNLOAD_FAILED')
+    }
+  }
+
+  async openIncomingMedia(
+    source: MediaReadSource,
+    options: Required<Pick<MediaReadOptions, 'format' | 'maxBytes' | 'signal'>>,
+  ): Promise<MediaSourceStream> {
+    if (options.format !== 'original') throw new MediaError('UNSUPPORTED')
+    const key = source.segment.data.file
+    if (!key) throw new MediaError('INVALID_REF')
+    try {
+      const type = source.segment.type === 'image' ? 'image' : 'file'
+      const result = await this.host.invokeApi(
+        { bot: this, method: 'feishu.downloadResource', args: [source.messageId, key, type] },
+        async (args) => {
+          const [messageId, fileKey, resourceType] = z
+            .tuple([idSchema, idSchema, z.enum(['image', 'file'])])
+            .parse(args)
+          return this.client.openDownload(messageId, fileKey, resourceType, options.signal, options.maxBytes)
+        },
+      )
+      if (Buffer.isBuffer(result)) return bufferMediaStream(result)
+      if (isMediaSourceStream(result)) return result
+      throw new MediaError('DOWNLOAD_FAILED')
+    } catch (error) {
+      if (options.signal.aborted) throw options.signal.reason
+      if (error instanceof MediaError) throw error
+      if (classifyFeishuSend(error)?.code === 'DELIVERY_TIMEOUT') throw new MediaError('TIMEOUT')
+      throw new MediaError('DOWNLOAD_FAILED')
+    }
+  }
+
+  readonly resolveIncomingMediaMessage: MediaMessageResolver = async (messageId, signal) => {
+    const message = await this.client.withSignal(signal, () => this.getMessage(messageId))
+    return { ...message, conversationId: message.chatId }
   }
 
   async getMessageResource(messageId: string): Promise<z.output<typeof messageResource>> {

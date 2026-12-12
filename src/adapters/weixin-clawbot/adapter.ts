@@ -207,6 +207,7 @@ export class WeixinAdapter implements Adapter {
             messageId,
             messageType: 'private',
             message,
+            mediaReader: { read: (source, options) => bot.readIncomingMedia(source, options) },
             sender: { userId, nickname: userId },
             isSuperuser: this.host.isSuperuser(actor),
             isBotAdmin: this.host.isBotAdmin(actor),

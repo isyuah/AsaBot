@@ -4,6 +4,7 @@ import { open } from 'node:fs/promises'
 import { BlockList, isIP } from 'node:net'
 import { basename, win32 } from 'node:path'
 import { Agent } from 'undici'
+import type { MediaSourceStream } from '../core/message/media.ts'
 
 const privateV4 = new BlockList()
 for (const [address, prefix] of [
@@ -76,11 +77,116 @@ export async function download(
 }
 
 export async function remoteMedia(url: URL, signal: AbortSignal, limit: number): Promise<Buffer> {
+  const dispatcher = remoteDispatcher(url)
+  try {
+    return await download(url, signal, limit, dispatcher)
+  } finally {
+    await dispatcher.destroy()
+  }
+}
+
+export async function remoteMediaStream(
+  url: URL,
+  signal: AbortSignal,
+  limit: number,
+): Promise<MediaSourceStream> {
+  const dispatcher = remoteDispatcher(url)
+  let response: Response
+  try {
+    const init = { signal, redirect: 'error' as const, dispatcher }
+    response = await fetch(url, init)
+  } catch (error) {
+    await dispatcher.destroy()
+    throw error
+  }
+  if (!response.ok) {
+    try {
+      await response.body?.cancel()
+    } finally {
+      await dispatcher.destroy()
+    }
+    throw new Error(`媒体 HTTP ${response.status}`)
+  }
+  const body = response.body
+  if (!body) {
+    await dispatcher.destroy()
+    throw new Error('媒体响应没有内容流')
+  }
+  const reader = body.getReader()
+  const contentLengthHeader = response.headers.get('content-length')
+  const contentLength =
+    contentLengthHeader && /^\d+$/.test(contentLengthHeader) ? Number(contentLengthHeader) : undefined
+  if (contentLength !== undefined && contentLength > limit) {
+    try {
+      await reader.cancel()
+    } finally {
+      reader.releaseLock()
+      await dispatcher.destroy()
+    }
+    throw new Error('响应超过大小限制')
+  }
+  let size = 0
+  let done = false
+  let closed = false
+  const close = async (): Promise<void> => {
+    if (closed) return
+    closed = true
+    try {
+      if (!done) await reader.cancel(signal.reason)
+    } finally {
+      reader.releaseLock()
+      await dispatcher.destroy()
+    }
+  }
+  const chunks = (async function* (): AsyncGenerator<Uint8Array> {
+    try {
+      for (;;) {
+        signal.throwIfAborted()
+        const part = await reader.read()
+        if (part.done) {
+          done = true
+          return
+        }
+        size += part.value.length
+        if (size > limit) throw new Error('响应超过大小限制')
+        yield part.value
+      }
+    } finally {
+      await close()
+    }
+  })()
+  return {
+    chunks,
+    ...(contentLength === undefined ? {} : { size: contentLength }),
+    ...(response.headers.get('content-type') === null
+      ? {}
+      : { mediaType: response.headers.get('content-type')?.split(';', 1)[0]?.trim() }),
+    close,
+  }
+}
+
+export function bufferMediaStream(bytes: Buffer, mediaType?: string): MediaSourceStream {
+  let closed = false
+  const chunks = (async function* (): AsyncGenerator<Uint8Array> {
+    for (let offset = 0; offset < bytes.length && !closed; offset += 64 * 1024)
+      yield bytes.subarray(offset, offset + 64 * 1024)
+  })()
+  return {
+    chunks,
+    size: bytes.length,
+    ...(mediaType === undefined ? {} : { mediaType }),
+    async close() {
+      closed = true
+    },
+  }
+}
+
+function remoteDispatcher(url: URL): Agent {
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password)
     throw new Error('媒体来源不受信任')
   const hostname = url.hostname.replace(/^\[|\]$/g, '')
   if (isIP(hostname) && !publicAddress(hostname)) throw new Error('不能访问非公网媒体地址')
-  const dispatcher = new Agent({
+  return new Agent({
     connect: {
       lookup(host, options, callback) {
         void lookup(host, { all: true, family: options.family, hints: options.hints }).then(
@@ -96,11 +202,6 @@ export async function remoteMedia(url: URL, signal: AbortSignal, limit: number):
       },
     },
   })
-  try {
-    return await download(url, signal, limit, dispatcher)
-  } finally {
-    await dispatcher.destroy()
-  }
 }
 
 export async function localMedia(url: URL, signal: AbortSignal, limit: number): Promise<Buffer> {

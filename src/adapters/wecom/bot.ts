@@ -7,7 +7,8 @@ import { DeliveryAttempt, DeliveryError } from '../../core/delivery.ts'
 import { dispatchContext } from '../../core/dispatch/trace.ts'
 import { NotConnectedError, UnsupportedError } from '../../core/errors.ts'
 import type { Session } from '../../core/event/index.ts'
-import { type Message, normalizeSendable, type Sendable, seg } from '../../core/message/index.ts'
+import { MediaError, type Message, normalizeSendable, type Sendable, seg } from '../../core/message/index.ts'
+import type { MediaReadOptions, MediaReadSource } from '../../core/message/media.ts'
 import { cardForSend, cardSchema, feedbackIdSchema, type WecomTemplateCard, wecom } from './cards.ts'
 import { platform, type WecomConfig } from './config.ts'
 import { WecomMedia } from './media.ts'
@@ -23,6 +24,7 @@ export const wecomCapabilities: BotCapabilities = {
     'getSelf',
     'wecom.reply',
     'wecom.downloadMedia',
+    'media.read',
     'wecom.stream.update',
     'wecom.stream.finish',
     'wecom.replyWelcome',
@@ -81,11 +83,35 @@ export class WecomBotImpl implements WecomBot {
     return this.#media
   }
 
+  async readIncomingMedia(
+    source: MediaReadSource,
+    options: Required<Pick<MediaReadOptions, 'format' | 'maxBytes' | 'signal'>>,
+  ): Promise<Buffer> {
+    if (options.format !== 'original') throw new MediaError('UNSUPPORTED')
+    const handle = source.segment.data.file
+    const result = await this.#host.invokeApi(
+      { bot: this, method: 'wecom.downloadMedia', args: [handle] },
+      async ([value]) => {
+        return this.#media.readIncomingMedia(source, options, z.string().min(1).parse(value))
+      },
+    )
+    if (!Buffer.isBuffer(result)) throw new TypeError('媒体下载必须返回 Buffer')
+    return result
+  }
+
   readonly wecom = {
     downloadMedia: async (handle: string): Promise<Buffer> => {
       const output = await this.#host.invokeApi(
         { bot: this, method: 'wecom.downloadMedia', args: [handle] },
-        async ([value]) => this.#media.download(z.string().min(1).parse(value)),
+        async ([value]) => {
+          try {
+            return await this.#media.download(z.string().min(1).parse(value))
+          } catch (error) {
+            if (!(error instanceof MediaError)) throw error
+            if (error.code === 'TIMEOUT') throw new Error('企业微信媒体下载已取消或超时')
+            throw new Error('企业微信媒体下载或解密失败，请检查地址、有效期和大小')
+          }
+        },
       )
       if (!Buffer.isBuffer(output)) throw new TypeError('媒体下载必须返回 Buffer')
       return output

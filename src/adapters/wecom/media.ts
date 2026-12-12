@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { decryptFile, type SendMediaMsgBody, type WeComMediaType } from '@wecom/aibot-node-sdk'
 import { z } from 'zod'
-import { type KnownSegment, seg } from '../../core/message/index.ts'
+import { type KnownSegment, MediaError, seg } from '../../core/message/index.ts'
+import type { MediaReadOptions, MediaReadSource } from '../../core/message/media.ts'
 import { base64Media, localMedia, mediaName, remoteMedia } from '../media-source.ts'
 import type { WecomTransport } from './transport.ts'
 
@@ -89,27 +90,53 @@ export class WecomMedia {
       : seg[kind](handle)
   }
 
-  async download(handle: string, limit = maxBytes.file): Promise<Buffer> {
+  async download(handle: string, limit = maxBytes.file, operationSignal?: AbortSignal): Promise<Buffer> {
     const reference = this.#references.get(handle)
     if (!reference || reference.expiresAt <= Date.now()) {
       this.#references.delete(handle)
       throw new Error('企业微信媒体已过期或不属于此机器人')
     }
-    const signal = AbortSignal.any([this.#shutdown, AbortSignal.timeout(timeout)])
+    const signal = AbortSignal.any([
+      this.#shutdown,
+      AbortSignal.timeout(timeout),
+      ...(operationSignal === undefined ? [] : [operationSignal]),
+    ])
+    let encrypted: Buffer
     try {
       const url = new URL(reference.attachment.url)
       if (url.protocol !== 'https:' || url.port || url.hash) throw new Error('媒体地址不受信任')
-      const encrypted = await remoteMedia(url, signal, limit + 32)
-      if (encrypted.length % 32 !== 0) throw new Error('媒体密文长度错误')
-      const bytes = decryptFile(encrypted, reference.attachment.aeskey)
-      if (!bytes.length || bytes.length > limit) throw new Error('媒体超过大小限制或内容为空')
-      return bytes
+      encrypted = await remoteMedia(url, signal, limit + 32)
+    } catch (error) {
+      if (signal.aborted) throw signal.reason
+      if (error instanceof Error && error.message.includes('大小限制')) throw new MediaError('TOO_LARGE')
+      throw new MediaError('DOWNLOAD_FAILED')
+    }
+    if (encrypted.length % 32 !== 0) throw new MediaError('DECODE_FAILED')
+    let bytes: Buffer
+    try {
+      bytes = decryptFile(encrypted, reference.attachment.aeskey)
     } catch {
-      throw new Error(
-        signal.aborted
-          ? '企业微信媒体下载已取消或超时'
-          : '企业微信媒体下载或解密失败，请检查地址、有效期和大小',
-      )
+      throw new MediaError('DECODE_FAILED')
+    }
+    if (!bytes.length || bytes.length > limit) throw new MediaError('TOO_LARGE')
+    return bytes
+  }
+
+  async readIncomingMedia(
+    source: MediaReadSource,
+    options: Required<Pick<MediaReadOptions, 'format' | 'maxBytes' | 'signal'>>,
+    handle = source.segment.data.file,
+  ): Promise<Buffer> {
+    if (options.format !== 'original') throw new MediaError('UNSUPPORTED')
+    const limit = Math.min(options.maxBytes, maxBytes[source.segment.type])
+    try {
+      return await this.download(handle, limit, options.signal)
+    } catch (error) {
+      if (options.signal.aborted) throw options.signal.reason
+      if (error instanceof MediaError) throw error
+      if (error instanceof Error && error.message === '企业微信媒体已过期或不属于此机器人')
+        throw new MediaError('EXPIRED')
+      throw new MediaError('DOWNLOAD_FAILED')
     }
   }
 

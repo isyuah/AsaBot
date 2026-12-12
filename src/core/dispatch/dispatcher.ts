@@ -18,7 +18,7 @@ import type {
   SessionServices,
 } from '../event/index.ts'
 import { dialogueMethods, stripLeadingMention } from '../event/index.ts'
-import type { Message, Sendable } from '../message/index.ts'
+import type { MediaSession, MediaStream, Message, Sendable } from '../message/index.ts'
 import { isSegment } from '../message/index.ts'
 import { resolvePermission } from '../permission.ts'
 import { pluginExecution } from '../plugin/execution.ts'
@@ -72,6 +72,11 @@ interface MatcherEntry extends Entry {
 interface CommandPath {
   path: string[]
   command: CommandDefinition
+}
+
+interface SessionMediaResources {
+  controller: AbortController
+  readers: Set<MediaStream>
 }
 interface SignalRegistrations {
   disposers: Set<Disposer>
@@ -767,9 +772,57 @@ export class Dispatcher implements SessionServices, CommandRegistration {
     }
   }
 
-  private bindSession(session: Session, signal: AbortSignal, activity?: Activity, owner?: string): Session {
+  private bindSession(
+    session: Session,
+    signal: AbortSignal,
+    activity?: Activity,
+    owner?: string,
+    mediaResources: SessionMediaResources = { controller: new AbortController(), readers: new Set() },
+  ): Session {
+    const operationSignal = (callerSignal?: AbortSignal): AbortSignal =>
+      AbortSignal.any([
+        signal,
+        this.shutdown,
+        mediaResources.controller.signal,
+        ...(callerSignal === undefined ? [] : [callerSignal]),
+      ])
+    const media: MediaSession = {
+      list: (options = {}) => session.media.list({ ...options, signal: operationSignal(options.signal) }),
+      read: (source, options = {}) =>
+        session.media.read(source, { ...options, signal: operationSignal(options.signal) }),
+      async open(source, options = {}) {
+        const reader = await session.media.open(source, {
+          ...options,
+          signal: operationSignal(options.signal),
+        })
+        let closed = false
+        const close = async (): Promise<void> => {
+          if (closed) return
+          closed = true
+          try {
+            await reader.close()
+          } finally {
+            mediaResources.readers.delete(reader)
+          }
+        }
+        if (mediaResources.controller.signal.aborted) {
+          await close()
+          throw mediaResources.controller.signal.reason
+        }
+        mediaResources.readers.add(reader)
+        const chunks = (async function* (): AsyncGenerator<Uint8Array> {
+          try {
+            yield* reader.chunks
+          } finally {
+            await close()
+          }
+        })()
+        return { ...reader, chunks, close }
+      },
+    }
     const view: Session = {
       ...session,
+      media,
       ...dialogueMethods((work) => {
         const combined = AbortSignal.any([signal, this.shutdown])
         let waiting = false
@@ -792,7 +845,9 @@ export class Dispatcher implements SessionServices, CommandRegistration {
               owner,
               activity,
             )
-            .then((answer) => (answer === null ? null : this.bindSession(answer, signal, activity, owner))),
+            .then((answer) =>
+              answer === null ? null : this.bindSession(answer, signal, activity, owner, mediaResources),
+            ),
         )
         if (!activity) return promise
         return trackPrompt(promise, () => {
@@ -846,7 +901,11 @@ export class Dispatcher implements SessionServices, CommandRegistration {
       this.shutdown,
       timeout.signal,
     ])
-    const view = event.kind === 'message' ? this.bindSession(event, signal, activity, scope.owner) : event
+    const mediaResources: SessionMediaResources = { controller: new AbortController(), readers: new Set() }
+    const view =
+      event.kind === 'message'
+        ? this.bindSession(event, signal, activity, scope.owner, mediaResources)
+        : event
     let onAbort: () => void = () => {}
     const aborted = new Promise<never>((_resolve, reject) => {
       onAbort = () => reject(signal.reason)
@@ -929,6 +988,18 @@ export class Dispatcher implements SessionServices, CommandRegistration {
       if (step) step.duration = performance.now() - started
       cancelTimer()
       signal.removeEventListener('abort', onAbort)
+      mediaResources.controller.abort(new DOMException('Message handler finished', 'AbortError'))
+      for (const reader of mediaResources.readers) {
+        try {
+          await reader.close()
+        } catch (error) {
+          this.logger.warn(
+            { err: error, plugin: scope.owner, event: event.name, eventId: event.id },
+            'Failed to close media reader',
+          )
+        }
+      }
+      mediaResources.readers.clear()
       parent?.resume()
       activity.finish()
     }

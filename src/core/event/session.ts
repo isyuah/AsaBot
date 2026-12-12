@@ -2,6 +2,7 @@ import { type Bot, type MessageThread, type SendResult, sendTo } from '../bot.ts
 import { DeliveryAttempt } from '../delivery.ts'
 import type { Message, Sendable } from '../message/index.ts'
 import { isSegment, normalizeSendable, plainText, seg } from '../message/index.ts'
+import { createSessionMedia, type MediaMessageResolver, type MediaSourceReader } from '../message/media.ts'
 import { formatTarget } from '../target.ts'
 import type { LruSet } from '../utils/lru.ts'
 import type { DialogueOptions, PromptOptions, Session, SessionServices } from './types.ts'
@@ -121,6 +122,9 @@ interface SessionFields {
   isSuperuser: boolean
   isBotAdmin: boolean
   sentMessageIds?: LruSet<string>
+  mediaReader?: MediaSourceReader
+  mediaMessageResolver?: MediaMessageResolver
+  mediaConversationId?: string
 }
 
 export type SessionInit = SessionFields &
@@ -142,6 +146,20 @@ export function createSession(init: SessionInit, services: SessionServices): Ses
     id: init.groupId ?? init.userId,
     ...(init.thread === undefined ? {} : { thread: init.thread }),
   }
+  const media = createSessionMedia(
+    {
+      bot: init.bot,
+      message: init.message,
+      messageId: init.messageId,
+      messageType: init.messageType,
+      userId: init.userId,
+      ...(init.mediaConversationId === undefined ? {} : { conversationId: init.mediaConversationId }),
+      ...(init.groupId === undefined ? {} : { groupId: init.groupId }),
+      ...(init.thread === undefined ? {} : { thread: init.thread }),
+      ...(init.mediaMessageResolver === undefined ? {} : { mediaMessageResolver: init.mediaMessageResolver }),
+    },
+    init.mediaReader,
+  )
   const session: Session = {
     id: init.id,
     platform: init.platform,
@@ -159,6 +177,7 @@ export function createSession(init: SessionInit, services: SessionServices): Ses
     channelKey: formatTarget(target),
     target,
     message: init.message,
+    media,
     text: plainText(init.message),
     sender: init.sender,
     toMe,

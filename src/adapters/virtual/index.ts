@@ -17,9 +17,10 @@ import { dispatchContext } from '../../core/dispatch/trace.ts'
 import { UnsupportedError } from '../../core/errors.ts'
 import type { BaseEvent, NoticeEvent, RequestEvent } from '../../core/event/index.ts'
 import { createSession } from '../../core/event/index.ts'
-import type { Message, Sendable } from '../../core/message/index.ts'
-import { normalizeSendable, seg } from '../../core/message/index.ts'
+import type { Message, Segment, Sendable } from '../../core/message/index.ts'
+import { MediaError, normalizeSendable, seg } from '../../core/message/index.ts'
 import { neutralSegments } from '../../core/message/lower.ts'
+import type { MediaReadOptions, MediaReadSource } from '../../core/message/media.ts'
 import { LruSet } from '../../core/utils/lru.ts'
 
 /** 虚拟机器人记录的目标、消息和关联事件。 */
@@ -46,6 +47,18 @@ export interface VirtualAction {
   eventId?: string
 }
 
+export interface VirtualMediaInput {
+  data: Buffer
+  expiresAt?: number
+  error?: MediaError
+}
+
+interface VirtualMediaRecord {
+  data: Buffer
+  expiresAt?: number
+  error?: MediaError
+}
+
 export type VirtualRequestInput = RequestEvent extends infer Event
   ? Event extends RequestEvent
     ? Omit<Event, keyof BaseEvent | 'approve' | 'reject'> & Pick<Event, 'name'>
@@ -69,6 +82,7 @@ export class VirtualBot implements Bot {
   readonly sentMessageIds = new LruSet<string>(1000)
   private readonly messages = new Map<string, MessageInfo>()
   private readonly forwards = new Map<string, ForwardMessage[]>()
+  private readonly media = new WeakMap<object, VirtualMediaRecord>()
   private readonly host: AdapterHost
 
   constructor(host: AdapterHost, selfId: string, capabilities: Partial<BotCapabilities> = {}) {
@@ -77,7 +91,7 @@ export class VirtualBot implements Bot {
     this.defaultCapabilities = {
       segments: neutralSegments,
       textStyles: ['bold', 'italic', 'underline', 'strike', 'code', 'spoiler'],
-      actions: [...botActions, 'getAvatarUrl'],
+      actions: [...botActions, 'getAvatarUrl', 'media.read', 'media.wav'],
       ...capabilities,
     }
     this.currentCapabilities = this.defaultCapabilities
@@ -158,6 +172,32 @@ export class VirtualBot implements Bot {
 
   rememberMessage(message: MessageInfo): void {
     this.messages.set(message.messageId, message)
+  }
+
+  registerMedia(segment: Segment, input: Buffer | VirtualMediaInput): void {
+    if (!['image', 'audio', 'video', 'file'].includes(segment.type))
+      throw new TypeError('虚拟媒体必须绑定到图片、语音、视频或文件段')
+    const media = Buffer.isBuffer(input) ? { data: input } : input
+    this.media.set(segment, {
+      data: Buffer.from(media.data),
+      ...(media.expiresAt === undefined ? {} : { expiresAt: media.expiresAt }),
+      ...(media.error === undefined ? {} : { error: media.error }),
+    })
+  }
+
+  async readMedia(
+    source: MediaReadSource,
+    options: Required<Pick<MediaReadOptions, 'format' | 'maxBytes' | 'signal'>>,
+  ): Promise<Buffer> {
+    options.signal.throwIfAborted()
+    const entry = this.media.get(source.segment)
+    if (!entry) throw new MediaError('UNAVAILABLE')
+    if (entry.expiresAt !== undefined && entry.expiresAt <= Date.now()) throw new MediaError('EXPIRED')
+    if (entry.error) throw entry.error
+    if (entry.data.length > options.maxBytes) throw new MediaError('TOO_LARGE')
+    if (options.format === 'wav' && entry.data.toString('ascii', 0, 4) !== 'RIFF')
+      throw new MediaError('DECODE_FAILED')
+    return Buffer.from(entry.data)
   }
 
   recordAction(action: string, params: Record<string, unknown>): void {
@@ -323,6 +363,7 @@ export class VirtualAdapter implements Adapter {
         messageId: id,
         userId: options.user,
         message: typeof content === 'string' ? [seg.text(content)] : content,
+        mediaReader: { read: (source, mediaOptions) => this.bot.readMedia(source, mediaOptions) },
         sender: { userId: options.user, nickname: options.nickname ?? options.user, role: options.role },
         isSuperuser:
           options.superuser ??

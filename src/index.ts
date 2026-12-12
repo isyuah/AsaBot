@@ -113,6 +113,7 @@ export type {
   PromptOptions,
   RequestEvent,
   Session,
+  SessionInit,
   SessionServices,
 } from './core/event/index.ts'
 export { createSession, stripLeadingMention } from './core/event/index.ts'
@@ -129,6 +130,21 @@ export {
 } from './core/logger.ts'
 export type {
   KnownSegment,
+  MediaErrorCode,
+  MediaFormat,
+  MediaKind,
+  MediaListOptions,
+  MediaMessageInfo,
+  MediaMessageResolver,
+  MediaReadOptions,
+  MediaReadResult,
+  MediaReadSource,
+  MediaRef,
+  MediaSession,
+  MediaSourceName,
+  MediaSourceReader,
+  MediaSourceStream,
+  MediaStream,
   Message,
   Segment,
   Sendable,
@@ -137,6 +153,7 @@ export type {
 } from './core/message/index.ts'
 export {
   isSegment,
+  MediaError,
   normalizeSendable,
   plainText,
   seg,

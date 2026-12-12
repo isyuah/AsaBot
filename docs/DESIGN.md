@@ -1499,3 +1499,13 @@ type HttpInit = RequestInit & { timeout?: Duration; proxy?: boolean | string; ma
 - 用户先用项目包管理器安装包，再在 `adapterModules` 中填写 npm 包名（可包含子路径），CLI 从项目工作目录按 Node import 条件解析并在启动时加载。程序化 `createApp` 可通过 options.adapters 注入定义。面板展示来源、schema 和实现能力，本轮不提供适配器市场或热升级。
 - 连接表单从 schema 生成；常见敏感字段及 schema 的 writeOnly 字段掩码返回，保留环境变量引用和 YAML 注释，错误返回也按 schema 脱敏。
 - 插件的机器人应用与群配置接口返回有效配置和字段来源（global、bot、group、default）。`connections` 和 `policies` 实时帧用于失效缓存并重新拉取真实数据，断线重连时统一刷新缓存。
+
+## 入站媒体读取
+
+- `Session.media` 提供 `list({ source?, kind?, signal? })`、`read(refOrSegment, options?)` 和 `open(refOrSegment, options?)`。默认列表来源为当前消息，`reply` 按需解析直接引用，`all` 按正文后引用的顺序组合结果。引用只展开一层，无引用或可读取的引用中没有媒体时返回空数组。
+- `MediaRef` 是会话内不透明引用，保存消息段、来源消息 ID 和附件摘要。`read()` 也接受当前消息中的原段对象，命令 `<image:image>` 解析不复制媒体段。插件创建或复制的段、其他消息或其他 Bot 的引用以 `INVALID_REF` 拒绝。引用原文通过 `getMessage` 恢复时，必须匹配当前私聊/群及话题，否则返回 `UNAVAILABLE`。
+- 默认读取超时为 30 秒、最大单件大小为 20 MiB。`maxBytes` 取调用方和适配器上限的较小值，读取过程逐块统计大小，解密或转换后再次检查。默认输出原格式，只有支持 `media.wav` 的适配器可转换语音。媒体类型优先用文件特征识别，再使用经过校验的 MIME 元数据，无法识别时为 `application/octet-stream`。
+- 并发 `read` 对相同消息、段、格式、大小和超时合并在途操作。每个调用持有独立取消信号，最后一个消费者退出时取消底层请求。每个调用得到独立 Buffer 副本。`open` 每次创建独立读取器，消费者结束迭代、显式关闭、处理器结束或处理器取消时释放流。
+- OneBot 11 接受受限的 Base64 和公网 HTTP(S) 来源，平台文件标识经 `get_image` 解析；本地路径不作为入站下载来源。飞书按消息 ID、资源 key 及资源类型调用媒体下载端点。企业微信按消息句柄读取并解密，句柄有效期 5 分钟。微信 ClawBot 使用连接内媒体句柄，可读取原格式或将 SILK 语音转成 WAV。
+- `BotCapabilities.actions` 用 `media.read` 和 `media.wav` 声明能力。内置适配器通过 `SessionInit.mediaReader` 提供来源读取器，通过可选 `mediaMessageResolver` 提供可取消的引用消息解析。第三方驱动可按平台支持程度实现这两个入口。
+- `MediaError.code` 为 `UNSUPPORTED`、`INVALID_REF`、`EXPIRED`、`UNAVAILABLE`、`TOO_LARGE`、`TIMEOUT`、`DECODE_FAILED` 和 `DOWNLOAD_FAILED`。错误消息不包含来源 URL、令牌或加密密钥。取消沿用原 `AbortSignal.reason`，不包装成下载错误。

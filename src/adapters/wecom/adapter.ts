@@ -136,6 +136,7 @@ export class WecomAdapter implements Adapter {
         raw: undefined,
         messageId: body.msgid,
         message,
+        mediaReader: { read: (source, options) => bot.readIncomingMedia(source, options) },
         sender: { userId: actor.userId, nickname: actor.userId },
         isSuperuser: this.#host.isSuperuser(actor),
         isBotAdmin: this.#host.isBotAdmin(actor),

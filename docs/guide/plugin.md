@@ -144,6 +144,21 @@ ctx.command('hello').action(async ({ session }) => {
 - 常用段：`seg.text`、`seg.at`、`seg.image`、`seg.audio`、`seg.markdown`、`seg.button`。
 - 发送时会按机器人能力降级不支持的段，例如按钮变成「文本：命令」。
 
+### 入站媒体
+
+`session.media.list()` 枚举当前消息中的图片、语音、视频和文件，读取操作不会在枚举时提前发生。通过 `source: 'reply'` 或 `'all'` 可包含引用消息中的附件：
+
+```ts
+ctx.command('describe <image:image>').action(async ({ session, args, signal }) => {
+  const result = await session.media.read(args.image, { signal })
+  return `${result.mediaType}，${result.size} 字节`
+})
+```
+
+`read()` 接受命令解析得到的原消息段，或 `list()` 返回的 `MediaRef`。框架拒绝插件自行构造、复制或从其他会话取得的媒体段。`open()` 返回 `chunks: AsyncIterable<Uint8Array>` 和 `close()`，可配合 `for await...of` 逐块处理。默认读取上限是 20 MiB，单次读取最长 30 秒，调用时可用 `maxBytes`、`timeout`、`format` 和 `signal` 覆盖默认值。处理器结束、超时、插件卸载及连接关闭时会取消读取并回收流。
+
+读取失败会抛出 `MediaError`，根据 `error.code` 区分来源无效、过期、超限、超时、解密失败和平台不支持。跨平台能力可用 `supports(session.bot, 'media.read')` 检查；WAV 转换用 `media.wav` 能力判断。
+
 ### 多轮对话
 
 ```ts
