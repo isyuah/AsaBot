@@ -165,6 +165,38 @@ function event(reqId: string, data: Record<string, unknown>, group = false) {
 }
 
 describe('WeCom built-in adapter', () => {
+  it('uses the incoming callback stream for progress and its final frame', async () => {
+    const plugin = definePlugin({
+      name: 'wecom-progress-test',
+      defaultOnNewBots: true,
+      setup(ctx) {
+        ctx.on('message', async (session) => {
+          const reply = await session.progress('正在读取', { minInterval: 0 })
+          await reply.update('正在整理')
+          await reply.finish('处理完成')
+        })
+      },
+    })
+    const t = await fixture({ plugin })
+    t.app.plugins.setBotEnabled('wecom-progress-test', { platform: 'wecom', selfId: 'bot-primary' }, true)
+    const transport = t.pickTransport()
+    try {
+      transport.events.ready()
+      transport.events.message(message('bot-primary', 'progress-message', text('解析海报')))
+      await t.app.whenIdle()
+      const bodies = transport.reply.mock.calls.map(([, body]) => body)
+      const frames = bodies.filter((body) => 'msgtype' in body && body.msgtype === 'stream')
+      expect(frames).toHaveLength(3)
+      expect(frames.map((body) => ('stream' in body ? body.stream : undefined))).toMatchObject([
+        { content: '正在读取', finish: false },
+        { content: '正在整理', finish: false },
+        { content: '处理完成', finish: true },
+      ])
+    } finally {
+      await t.app.stop()
+    }
+  })
+
   it('masks secrets and rejects a duplicate BotID before saving connections', async () => {
     const configPath = join(await directory(), 'config.yaml')
     const password = randomUUID()

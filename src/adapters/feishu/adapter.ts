@@ -341,6 +341,7 @@ class Account {
           isSuperuser: this.host.isSuperuser({ platform: 'feishu', selfId: bot.selfId, userId: user }),
           isBotAdmin: this.host.isBotAdmin({ platform: 'feishu', selfId: bot.selfId, userId: user }),
           sentMessageIds: bot.sentMessageIds,
+          progressProvider: bot.progressProvider(),
           mediaReader: {
             read: (source, options) => bot.readIncomingMedia(source, options),
             open: (source, options) => bot.openIncomingMedia(source, options),
@@ -618,6 +619,7 @@ class Account {
               isSuperuser: this.host.isSuperuser({ platform: 'feishu', selfId: bot.selfId, userId: user }),
               isBotAdmin: this.host.isBotAdmin({ platform: 'feishu', selfId: bot.selfId, userId: user }),
               sentMessageIds: bot.sentMessageIds,
+              progressProvider: bot.progressProvider(),
             },
             this.host.sessionServices,
           ),

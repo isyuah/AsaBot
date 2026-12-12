@@ -86,7 +86,7 @@ await reply.update('正在整理活动信息…')
 await reply.finish('周六 14:00，城市图书馆，限 20 人。')
 ```
 
-| 拟议入口 | 语义 |
+| 入口 | 语义 |
 | --- | --- |
 | `session.progress(initial?, options?)` | 返回与原消息绑定的句柄，公开 `mode`、`update`、`append`、`finish`、`cancel`。`mode` 取 `stream`、`edit`、`typing` 或 `final`。 |
 | `update(text)` / `append(delta)` | 前者替换当前完整快照，后者追加增量。状态提示与正文分区，首个增量替换初始状态提示。原生更新等对应快照或覆盖它的更新完成，`typing` 和 `final` 在本地接收内容后立即返回。 |
@@ -94,7 +94,7 @@ await reply.finish('周六 14:00，城市图书馆，限 20 人。')
 | `cancel()` | 幂等终止，停止更新与输入状态，回收迭代器和定时器。对已展示的原生气泡，在通道仍允许时完成关闭并记录终止状态。 |
 | `session.stream(deltas, options?)` | 消费 `AsyncIterable<string>`，按增量调用同一状态机并自动收尾。AI 插件或使用方提取 `text-delta`，工具调用和统计帧由业务插件处理。 |
 
-`options` 提供 `signal`、`minInterval`、`mode: 'auto' | 'final'`、`format: 'text' | 'markdown'` 和可选的普通平台开始提示。默认自动选路，普通平台只发送最终正文。正文累积设置可配置的总字节上限，建议缺省 1 MiB，超限主动停止上游并报告错误。
+`options` 提供 `signal`、`minInterval`、`maxBytes`、`mode: 'auto' | 'final'`、`format: 'text' | 'markdown'` 和可选的普通平台开始提示。默认自动选路，缺省累积正文上限为 1 MiB，超限停止上游并报告错误。
 
 ### 选路和交付
 
@@ -103,14 +103,17 @@ await reply.finish('周六 14:00，城市图书馆，限 20 人。')
 | 原生流式 | 当前消息有可用流式回调 | 企微沿原回调串行提交完整快照。首帧起计 10 分钟，每帧最多 20,480 字节。提前预留结束帧时间，最终帧成功才记完成。 |
 | 原消息编辑 | 机器人能发送并编辑本条消息 | 飞书首条消息固定话题和可编辑类型，后续文本用 `editMessage`，卡片用 `updateCard`，保留原消息 ID。 |
 | 输入状态 | 机器人可向当前对象设置输入状态 | 微信 ClawBot 使用 `bot.weixin.setTyping`，按会话合并并发持有者。最后一个结束时清除，正文只投递一次。 |
-| 最终回复 | OneBot 11、外部适配器、显式 `final` 或当前格式无法原生更新 | 复用当前会话的回复通道与长消息策略。虚拟适配器可强制模拟以上任一路径，记录实际发送和中间更新。 |
+| 最终回复 | OneBot 11、外部适配器、显式 `final` 或启用的发送钩子不支持更新 | 复用当前会话的回复通道与长消息策略。虚拟适配器可按 `progress.stream`、`progress.edit` 或 `progress.typing` 能力模拟路径，记录实际发送和中间更新。 |
 
-1. 在 `src/core/dispatch/` 增加回复状态机。`open → finishing → finished`，可从活动态进入 `cancelled` 或 `failed`。同一时刻最多一帧等待回执、一个最新待发快照。默认最短更新间隔建议 500 ms，服从更严格的平台限制。流式消费按窗口批量读取增量并向上游施加背压，避免每个字符等待一次刷新间隔。每个增量先写入累积正文再合并快照，`finish` 立即封闭输入并等待在途回执，终态后的更新返回明确的关闭错误。
-2. 在 `src/core/adapter.ts`、`app.ts`、`dispatch/outgoing.ts` 和 `src/plugins/long-message.ts` 明确中间更新与最终投递。给可处理更新的发送钩子提供阶段信息。对当前会话存在仅支持普通投递的启用钩子时，选择 `final`，确保现有拦截规则覆盖用户可见内容。长消息插件只在最终交付时拆分，原生流或编辑首段通过原句柄完成，剩余段沿原通道和话题发送，逐段记录回执。进入更新模式后固定首段为可更新文本，避免中途改成合并转发或图片。
-3. 原生能力缺失、格式不适配或首次投递前确认不支持时可改走下一条路径。首帧已确认、响应未知或已有部分回执时锁定通道。更新失败保留已确认 ID，传递 `DeliveryError` 的 `not_sent`、`unknown`、`partial` 结果。回调失效时结束，杜绝自动改成主动推送。中间预览按平台字节上限截取完整字符，最终交付保留完整正文。上游异常、取消和更新失败都触发统一资源清理，清理异常单独记录。
-4. 将更新次数、合并次数、首帧耗时、最终结果关联到原 `eventId`。同一气泡只计一次完成的出站消息，编辑路径要让历史最终内容反映最后一次成功编辑。独立发出的分段分别计数。中间更新在调试台可见，避免逐帧写入 `history`。在 `src/server/playground.ts`、虚拟适配器和控制台调试台核对结束、取消和错误三种展示。
+### 已落地契约
 
-**验收场景**　连续输入 100 个包含中文和 emoji 的增量，故意拖慢回执，最终内容逐字一致，任何时刻只有一帧在途。覆盖结束与取消竞态、重复结束、迭代器抛错、超长文本、原话题、企微过期、飞书编辑失败、并行输入状态、发送钩子拦截和插件重载。扩展 `test/batch2-outgoing.integration.test.ts`、`test/batch4-long-message.integration.test.ts`、`test/batch4-history.integration.test.ts` 及平台集成测试。
+- `Session.progress`、`Session.stream` 已公开。句柄在 `update()` 后等待对应或覆盖它的更新完成，同一时刻只发送一帧，默认最短间隔 500 毫秒。`finish()` 复用首个完成结果，超限、空完成和关闭后的操作有明确错误。`ProgressClosedError` 表示结束态拒绝更新。
+- 会话的消息处理、取消信号和插件关闭共同管理回复生命周期。处理器返回时，分发器等待未结束句柄清理。流消费合并为最多 32 个增量或 2,048 个字符一批，首个原生增量立即刷新。异步来源失败时调用迭代器 `return()` 并关闭平台通道。
+- 启用的普通发送钩子会让路径固定为 `final`，确保用户可见的正文经过既有规则。`ctx.beforeSend(fn, { progress: true })` 声明钩子可处理 `OutgoingMessage.stage` 的 `update` 和 `finish`。更新阶段可转换或拦截快照，不能接管 Delivery。`long-message` 仅在最终正文拆分，首段仍经流式结束或消息编辑，后续段沿原回复目标发送。
+- 飞书首条回复引用原消息，后续编辑同一消息，最终编辑只记录一条完成的历史消息。企微用同一流式 ID 提交快照并预留结束帧时段。微信 ClawBot 以用户为粒度合并输入状态，最后一个持有者结束后清除状态，正文只发一次。虚拟适配器记录阶段操作并保留最终消息。
+- 仅在首帧或结束帧被明确判定为 `DELIVERY_UNSUPPORTED/not_sent` 且没有已显示内容时切换最终回复路径。回执未知或已确认的原生回复会锁定原通道。投递失败保留 `DeliveryError` 结果分类。每个原事件追踪路径、帧数、合并数、首帧耗时和结果状态。
+
+**已验证场景**　虚拟适配器验证批量增量、普通发送钩子降级、首帧不支持回退、结束覆盖排队更新、迭代器失败和处理器结束清理。飞书验证单消息编辑和最终历史结果，企微验证同一回调中的流式帧，微信验证输入状态开关和单次最终发送。新增行为测试位于 `test/progressive-replies.integration.test.ts`，平台测试扩展 `test/feishu.test.ts`、`test/wecom.integration.test.ts` 和 `test/weixin-clawbot.integration.test.ts`。真实平台账号联调尚未执行。
 
 ## 3. 跨平台交互组件
 

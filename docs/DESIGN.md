@@ -1509,3 +1509,12 @@ type HttpInit = RequestInit & { timeout?: Duration; proxy?: boolean | string; ma
 - OneBot 11 接受受限的 Base64 和公网 HTTP(S) 来源，平台文件标识经 `get_image` 解析；本地路径不作为入站下载来源。飞书按消息 ID、资源 key 及资源类型调用媒体下载端点。企业微信按消息句柄读取并解密，句柄有效期 5 分钟。微信 ClawBot 使用连接内媒体句柄，可读取原格式或将 SILK 语音转成 WAV。
 - `BotCapabilities.actions` 用 `media.read` 和 `media.wav` 声明能力。内置适配器通过 `SessionInit.mediaReader` 提供来源读取器，通过可选 `mediaMessageResolver` 提供可取消的引用消息解析。第三方驱动可按平台支持程度实现这两个入口。
 - `MediaError.code` 为 `UNSUPPORTED`、`INVALID_REF`、`EXPIRED`、`UNAVAILABLE`、`TOO_LARGE`、`TIMEOUT`、`DECODE_FAILED` 和 `DOWNLOAD_FAILED`。错误消息不包含来源 URL、令牌或加密密钥。取消沿用原 `AbortSignal.reason`，不包装成下载错误。
+
+## 渐进式回复
+
+- `Session.progress(initial?, options?)` 返回绑定到原始会话的 `ProgressHandle`。`update(text)` 替换当前正文快照，`append(delta)` 累加文本，`finish(text?)` 封闭输入并返回最终发送结果，`cancel()` 幂等关闭。`Session.stream(deltas, options?)` 按批消费异步文本并自动完成。默认更新间隔 500 毫秒、总正文上限 1 MiB，受 `signal` 取消，文本与 Markdown 格式显式选择。
+- 状态机一次只允许一个更新等待回执，并合并至多一个最新快照。结束时清除排队定时器，等待在途回执，最终快照覆盖等待中的更新。上游异常、取消和更新失败都会关闭迭代器和平台资源。处理器结束时分发器等待所有未结束句柄清理。每个原事件的调试追踪记录路径、帧数、合并数、首帧耗时和结果状态。
+- 中间快照先经过声明支持渐进式回复的发送钩子。默认钩子不会被跳过。当前目标存在不理解中间阶段的启用钩子时选择普通最终回复，确保最终用户可见内容完整经过现有发送规则。最终交付继续走常规 `prepareOutgoing` 和 Delivery 记录，长消息插件仅在完成阶段拆分，首段使用原生结束通道，其余段沿原目标发送。
+- 企业微信按入站回调的绑定目标在同一流式 ID 下提交文本快照并预留时间发送结束帧；回复窗口失效时结束，不转为主动推送。飞书首帧发送引用原消息并固定目标话题，后续文本或卡片编辑同一消息。微信 ClawBot 按用户合并输入状态持有者，仅最后一个句柄结束时清除状态，最终正文只发送一次。OneBot、虚拟默认能力及无原生更新平台使用最终回复。
+- 初次原生投递前若返回确定的 `DELIVERY_UNSUPPORTED/not_sent`，框架关闭该通道并按常规回复重试。首帧确认、未知结果或任何已显示内容后不更换通道。后续错误保留 `DeliveryError` 的 `not_sent`、`unknown` 或 `partial` 分类。飞书编辑的最终消息历史只记录最后成功正文，企微流最终帧只计一条出站消息，中间更新用于调试操作而不生成重复历史项。
+- `ctx.beforeSend(fn, { progress: true })` 声明钩子理解 `OutgoingMessage.stage` 的 `update` 与 `finish` 阶段。此钩子可以转换快照或拦截更新，接管 Delivery 的结果只用于 `finish`。普通 `beforeSend` 钩子参与最终回退路径。

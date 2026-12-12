@@ -337,6 +337,7 @@ export class Connections {
       isSuperuser: (actor) => app.isSuperuser(actor),
       isBotAdmin: (actor) => app.isBotAdmin(actor),
       prepareOutgoing: (input) => app.prepareOutgoing(input),
+      canProgressOutgoing: (input) => app.canProgressOutgoing(input),
       invokeApi: (call, execute) => app.invokeApi(call, execute),
     }
     try {

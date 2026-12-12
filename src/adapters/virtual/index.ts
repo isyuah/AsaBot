@@ -17,6 +17,7 @@ import { dispatchContext } from '../../core/dispatch/trace.ts'
 import { UnsupportedError } from '../../core/errors.ts'
 import type { BaseEvent, NoticeEvent, RequestEvent } from '../../core/event/index.ts'
 import { createSession } from '../../core/event/index.ts'
+import type { ProgressProvider } from '../../core/event/progress.ts'
 import type { Message, Segment, Sendable } from '../../core/message/index.ts'
 import { MediaError, normalizeSendable, seg } from '../../core/message/index.ts'
 import { neutralSegments } from '../../core/message/lower.ts'
@@ -84,6 +85,57 @@ export class VirtualBot implements Bot {
   private readonly forwards = new Map<string, ForwardMessage[]>()
   private readonly media = new WeakMap<object, VirtualMediaRecord>()
   private readonly host: AdapterHost
+  private lifetime = new AbortController()
+
+  get signal() {
+    return this.lifetime.signal
+  }
+  disconnect() {
+    this.lifetime.abort()
+    this.lifetime = new AbortController()
+  }
+
+  progressProvider(): ProgressProvider {
+    return {
+      host: this.host,
+      signal: this.signal,
+      open: async ({ target }, options) => {
+        const mode = (['stream', 'edit', 'typing'] as const).find((item) =>
+          this.capabilities.actions.includes(`progress.${item}`),
+        )
+        if (!mode) return undefined
+        const id = randomUUID()
+        const action = async (stage: string, text?: string, cancellable = true) => {
+          if (cancellable) options.signal?.throwIfAborted()
+          const method = `progress.${stage}`
+          await this.host.invokeApi({ bot: this, method, args: [text] }, async ([value]) =>
+            this.recordAction(method, { mode, id, text: value }),
+          )
+        }
+        if (mode === 'typing') {
+          await action('typing')
+          return { mode, cancel: () => action('stopTyping', undefined, false) }
+        }
+        return {
+          mode,
+          update: async (text) => {
+            await action('update', text)
+            return { messageId: id }
+          },
+          finish: async (text) => {
+            await action('finish', text)
+            return this.record(
+              target.type,
+              target.id,
+              [options.format === 'markdown' ? seg.markdown(text) : seg.text(text)],
+              id,
+            )
+          },
+          cancel: () => action('cancel', undefined, false),
+        }
+      },
+    }
+  }
 
   constructor(host: AdapterHost, selfId: string, capabilities: Partial<BotCapabilities> = {}) {
     this.host = host
@@ -319,6 +371,7 @@ export class VirtualAdapter implements Adapter {
 
   async stop(): Promise<void> {
     this.bot.status = 'offline'
+    this.bot.disconnect()
     this.host.unregisterBot(this.bot)
   }
 
@@ -363,6 +416,7 @@ export class VirtualAdapter implements Adapter {
         messageId: id,
         userId: options.user,
         message: typeof content === 'string' ? [seg.text(content)] : content,
+        progressProvider: this.bot.progressProvider(),
         mediaReader: { read: (source, mediaOptions) => this.bot.readMedia(source, mediaOptions) },
         sender: { userId: options.user, nickname: options.nickname ?? options.user, role: options.role },
         isSuperuser:

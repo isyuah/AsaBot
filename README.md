@@ -408,6 +408,17 @@ ctx.command('inspect <image:image>').action(async ({ session, args, signal }) =>
 
 缺省总超时为 30 秒、单个附件最多 20 MiB，适配器可设置更低的平台上限。`options` 可传 `signal`、`timeout`、`maxBytes` 和 `format: 'original' | 'wav'`。WAV 转换只在支持该能力的机器人上可用。错误使用 `MediaError.code`，包括 `UNSUPPORTED`、`INVALID_REF`、`EXPIRED`、`UNAVAILABLE`、`TOO_LARGE`、`TIMEOUT`、`DECODE_FAILED` 和 `DOWNLOAD_FAILED`。
 
+### 渐进式回复
+
+```ts
+const reply = await session.progress('正在处理…', { signal })
+await reply.update('已读取输入，正在生成结果…')
+await reply.append('补充的增量')
+await reply.finish('完整的最终正文')
+```
+
+`session.progress()` 提供可更新的回复句柄，`session.stream(deltas, options?)` 消费 `AsyncIterable<string>` 并自动完成。`update()` 替换当前状态，`append()` 追加正文，`finish(text?)` 返回最终 `SendResult`。`mode` 表示实际路径，取 `stream`、`edit`、`typing` 或 `final`。缺省每 500 毫秒至多更新一次，累计正文最多 1 MiB。企业微信使用原生流式回复，飞书编辑已发消息，微信 ClawBot 显示输入状态，其他场景最终投递一次完整正文。处理器结束、取消或插件卸载会关闭活动回复。
+
 ### 主动发送
 
 `Target` 包含 `platform`、`type`、`id` 和可选的 `selfId`、`thread`。`session.target` 是当前会话的完整地址；要让后台任务发回飞书原话题，可以保存这个对象再交给 `ctx.send`。`formatTarget` 与 `parseTarget` 可在对象和字符串之间转换，普通会话格式为 `platform[:selfId]:type:id`，话题格式见 [飞书接入](docs/FEISHU.md#话题)。`targetSchema` 可用于插件配置。

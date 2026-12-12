@@ -159,6 +159,25 @@ ctx.command('describe <image:image>').action(async ({ session, args, signal }) =
 
 读取失败会抛出 `MediaError`，根据 `error.code` 区分来源无效、过期、超限、超时、解密失败和平台不支持。跨平台能力可用 `supports(session.bot, 'media.read')` 检查；WAV 转换用 `media.wav` 能力判断。
 
+### 渐进式回复
+
+`session.progress()` 返回与当前消息及平台回复通道绑定的句柄。通过 `update()` 替换状态快照，或用 `append()` 累积增量，最后调用 `finish()` 交付完整正文：
+
+```ts
+ctx.command('inspect <image:image>').action(async ({ session, args, signal }) => {
+  const reply = await session.progress('正在读取图片…', { signal })
+  const image = await session.media.read(args.image, { signal })
+  await reply.update('正在整理识别结果…')
+  return reply.finish(`识别到 ${image.mediaType} 图片，共 ${image.size} 字节`)
+})
+```
+
+`finish(text?)` 不传正文时使用累计内容，并返回最终 `SendResult`。进度句柄提供 `mode`，可为 `stream`、`edit`、`typing` 或 `final`。`stream()` 接收 `AsyncIterable<string>`，按增量输出并在成功后自动完成。默认最短更新间隔为 500 毫秒，累计正文上限为 1 MiB，可用 `minInterval`、`maxBytes`、`format` 和 `signal` 调整。
+
+企业微信使用原生流式回复，飞书发送并编辑原消息，微信 ClawBot 显示输入状态后发送一次最终正文。OneBot 11 和不支持更新的适配器会只发送最终正文。更新失败后保留平台的投递错误结果，只有首次更新被明确判定为未发送且不支持时才回退到最终回复。处理器结束、取消、超时或插件卸载时会终止活动进度并关闭平台资源。
+
+发送钩子默认只参与最终投递。需要检查中间快照的钩子可在 `ctx.beforeSend` 的 options 中声明 `{ progress: true }`，此类钩子仍可修改快照或阻止发送，不能接管中间更新。存在其他启用的普通发送钩子时，框架选用最终回复路径，保证最终内容仍经过全部现有策略。
+
 ### 多轮对话
 
 ```ts

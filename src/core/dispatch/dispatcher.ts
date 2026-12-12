@@ -18,6 +18,7 @@ import type {
   SessionServices,
 } from '../event/index.ts'
 import { dialogueMethods, stripLeadingMention } from '../event/index.ts'
+import { type ProgressHandle, streamProgress } from '../event/progress.ts'
 import type { MediaSession, MediaStream, Message, Sendable } from '../message/index.ts'
 import { isSegment } from '../message/index.ts'
 import { resolvePermission } from '../permission.ts'
@@ -77,6 +78,7 @@ interface CommandPath {
 interface SessionMediaResources {
   controller: AbortController
   readers: Set<MediaStream>
+  progress: Set<ProgressHandle>
 }
 interface SignalRegistrations {
   disposers: Set<Disposer>
@@ -777,7 +779,11 @@ export class Dispatcher implements SessionServices, CommandRegistration {
     signal: AbortSignal,
     activity?: Activity,
     owner?: string,
-    mediaResources: SessionMediaResources = { controller: new AbortController(), readers: new Set() },
+    mediaResources: SessionMediaResources = {
+      controller: new AbortController(),
+      readers: new Set(),
+      progress: new Set(),
+    },
   ): Session {
     const operationSignal = (callerSignal?: AbortSignal): AbortSignal =>
       AbortSignal.any([
@@ -820,9 +826,42 @@ export class Dispatcher implements SessionServices, CommandRegistration {
         return { ...reader, chunks, close }
       },
     }
-    const view: Session = {
+    let view: Session
+    const trackProgress = async (
+      initial?: string,
+      options: import('../event/progress.ts').ProgressOptions = {},
+    ) => {
+      const handle = await session.progress(initial, { ...options, signal: operationSignal(options.signal) })
+      const tracked: ProgressHandle = {
+        get mode() {
+          return handle.mode
+        },
+        update: (text) => handle.update(text),
+        append: (delta) => handle.append(delta),
+        async finish(text) {
+          try {
+            return await handle.finish(text)
+          } finally {
+            mediaResources.progress.delete(tracked)
+          }
+        },
+        async cancel() {
+          try {
+            await handle.cancel()
+          } finally {
+            mediaResources.progress.delete(tracked)
+          }
+        },
+      }
+      mediaResources.progress.add(tracked)
+      return tracked
+    }
+    view = {
       ...session,
       media,
+      progress: trackProgress,
+      stream: (deltas, options = {}) =>
+        streamProgress(view, deltas, { ...options, signal: operationSignal(options.signal) }),
       ...dialogueMethods((work) => {
         const combined = AbortSignal.any([signal, this.shutdown])
         let waiting = false
@@ -901,7 +940,11 @@ export class Dispatcher implements SessionServices, CommandRegistration {
       this.shutdown,
       timeout.signal,
     ])
-    const mediaResources: SessionMediaResources = { controller: new AbortController(), readers: new Set() }
+    const mediaResources: SessionMediaResources = {
+      controller: new AbortController(),
+      readers: new Set(),
+      progress: new Set(),
+    }
     const view =
       event.kind === 'message'
         ? this.bindSession(event, signal, activity, scope.owner, mediaResources)
@@ -989,6 +1032,17 @@ export class Dispatcher implements SessionServices, CommandRegistration {
       cancelTimer()
       signal.removeEventListener('abort', onAbort)
       mediaResources.controller.abort(new DOMException('Message handler finished', 'AbortError'))
+      for (const progress of mediaResources.progress) {
+        try {
+          await progress.cancel()
+        } catch (error) {
+          this.logger.warn(
+            { err: error, plugin: scope.owner, event: event.name, eventId: event.id },
+            'Failed to close progressive reply',
+          )
+        }
+      }
+      mediaResources.progress.clear()
       for (const reader of mediaResources.readers) {
         try {
           await reader.close()

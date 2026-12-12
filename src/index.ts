@@ -117,6 +117,14 @@ export type {
   SessionServices,
 } from './core/event/index.ts'
 export { createSession, stripLeadingMention } from './core/event/index.ts'
+export type {
+  ProgressHandle,
+  ProgressMode,
+  ProgressOptions,
+  ProgressProvider,
+  ProgressTransport,
+} from './core/event/progress.ts'
+export { ProgressClosedError } from './core/event/progress.ts'
 export type { ActorIdentity, BotIdentity } from './core/identity.ts'
 export { actorIdentitySchema, botIdentitySchema, botKey } from './core/identity.ts'
 export {

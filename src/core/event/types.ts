@@ -3,6 +3,7 @@ import type { DispatchTrace } from '../dispatch/trace.ts'
 import type { Message, Sendable } from '../message/index.ts'
 import type { MediaSession } from '../message/media.ts'
 import type { Target } from '../target.ts'
+import type { ProgressHandle, ProgressOptions } from './progress.ts'
 
 /** 对话等待的超时、范围、过滤、校验和重试设置。 */
 export interface PromptOptions {
@@ -68,6 +69,8 @@ export interface Session extends BaseEvent {
   readonly message: Message
   /** 按需枚举或读取当前消息及其引用消息中的附件。 */
   readonly media: MediaSession
+  progress(initial?: string, options?: ProgressOptions): Promise<ProgressHandle>
+  stream(deltas: AsyncIterable<string>, options?: ProgressOptions): Promise<SendResult>
   /** 消息中所有纯文本段拼接的结果。 */
   readonly text: string
   /** 发送者的 ID、昵称及可用的群名片和角色。 */

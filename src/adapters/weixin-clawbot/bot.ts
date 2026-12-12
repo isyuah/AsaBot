@@ -26,6 +26,7 @@ export const weixinCapabilities: BotCapabilities = {
     'getSelf',
     'weixin-clawbot.downloadMedia',
     'weixin-clawbot.setTyping',
+    'progress.typing',
     'media.read',
     'media.wav',
   ],
@@ -77,6 +78,8 @@ export class WeixinBot implements Bot {
   readonly #store: ConnectionStore
   readonly #media: WeixinMedia
   readonly #messages: WeixinMessages
+  readonly #typing = new Map<string, { count: number; ready: Promise<void> }>()
+  readonly #progressProvider: import('../../core/event/progress.ts').ProgressProvider
   readonly #tickets = new Map<string, { ticket: string; expiresAt: number; context: string }>()
 
   constructor(
@@ -92,6 +95,52 @@ export class WeixinBot implements Bot {
     this.#request = request
     this.#media = new WeixinMedia(signal)
     this.#messages = new WeixinMessages(this.#media)
+    this.#progressProvider = {
+      host,
+      signal,
+      open: async ({ userId }, options) => {
+        options.signal?.throwIfAborted()
+        let entry = this.#typing.get(userId)
+        if (!entry) {
+          entry = { count: 0, ready: this.weixin.setTyping(userId) }
+          this.#typing.set(userId, entry)
+        }
+        const lease = entry
+        lease.count++
+        let released = false
+        const release = async () => {
+          if (released) return
+          released = true
+          if (--lease.count > 0) return
+          this.#typing.delete(userId)
+          if (!signal.aborted)
+            await this.weixin
+              .setTyping(userId, false)
+              .catch((err: unknown) => host.logger.warn({ err, userId }, '微信输入状态清理失败'))
+        }
+        try {
+          await lease.ready
+        } catch (err) {
+          lease.count--
+          if (lease.count === 0 && this.#typing.get(userId) === lease) this.#typing.delete(userId)
+          options.signal?.throwIfAborted()
+          host.logger.debug({ err, userId }, '微信输入状态不可用')
+          return undefined
+        }
+        if (options.signal?.aborted) {
+          await release()
+          options.signal.throwIfAborted()
+        }
+        return {
+          mode: 'typing',
+          cancel: release,
+        }
+      },
+    }
+  }
+
+  get progressProvider() {
+    return this.#progressProvider
   }
 
   readonly weixin = {

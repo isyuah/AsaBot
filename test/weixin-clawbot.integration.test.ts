@@ -207,7 +207,11 @@ async function status(panel: Panel, id: string, expected: string) {
   )
 }
 
-async function fixture(mock: MockIlink, connections: Fields[] = []) {
+async function fixture(
+  mock: MockIlink,
+  connections: Fields[] = [],
+  extraPlugins: ReturnType<typeof definePlugin>[] = [],
+) {
   const dir = await mkdtemp(join(tmpdir(), 'asabot-weixin-'))
   const path = join(dir, 'asabot.yaml')
   await writeFile(
@@ -244,6 +248,7 @@ async function fixture(mock: MockIlink, connections: Fields[] = []) {
         },
       }),
     )
+    for (const plugin of extraPlugins) app.plugins.register(plugin)
     await app.start()
     return app
   }
@@ -290,6 +295,40 @@ function encryptedAsset(mock: MockIlink, bytes: Buffer, rawKey = false) {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('微信 ClawBot', () => {
+  it('holds typing state while progress is active, then sends one final reply', async () => {
+    const mock = new MockIlink()
+    const token = randomUUID()
+    const selfId = 'progress@im.bot'
+    mock.message(token, 'peer', 'progress-context', '开始处理', 'progress-cursor')
+    const plugin = definePlugin({
+      name: 'weixin-progress-test',
+      defaultOnNewBots: true,
+      setup(ctx) {
+        ctx.on('message.private', async (session) => {
+          const reply = await session.progress()
+          await reply.append('处理完成')
+          await reply.finish()
+        })
+      },
+    })
+    const t = await fixture(
+      mock,
+      [{ id: 'progress', name: 'Progress', adapter: platform, config: { selfId, token } }],
+      [plugin],
+    )
+    try {
+      await vi.waitFor(() => expect(mock.sent).toHaveLength(1))
+      expect(mock.typing).toMatchObject([
+        { method: 'getconfig', ilink_user_id: 'peer', context_token: 'progress-context' },
+        { method: 'sendtyping', status: 1, typing_ticket: mock.typingTicket },
+        { method: 'sendtyping', status: 2, typing_ticket: mock.typingTicket },
+      ])
+      expect(JSON.stringify(mock.sent[0]?.msg.item_list)).toContain('处理完成')
+    } finally {
+      await t.dispose()
+    }
+  })
+
   it('reports HTTP limits and preserves the confirmed first chunk of a split send', async () => {
     const mock = new MockIlink()
     const token = randomUUID()

@@ -206,6 +206,7 @@ export class WeixinAdapter implements Adapter {
             raw: undefined,
             messageId,
             messageType: 'private',
+            progressProvider: bot.progressProvider,
             message,
             mediaReader: { read: (source, options) => bot.readIncomingMedia(source, options) },
             sender: { userId, nickname: userId },

@@ -14,6 +14,9 @@ export interface OutgoingMessage {
   bot: Bot
   target: MessageTarget
   message: Message
+  stage?: 'update' | 'finish'
+  finishProgress?: (content: Sendable) => Promise<SendResult>
+  signal?: AbortSignal
   /** 创建话题时，接管发送的钩子可用它发送首段并获取后续分段的目标。 */
   sendFirst?: (content: Sendable) => Promise<SendResult & { thread: MessageThread }>
   /** 接管发送的钩子可用它沿原回调通道发送每一段。 */
@@ -74,6 +77,7 @@ export interface AdapterHost {
   isSuperuser(actor: ActorIdentity): boolean
   isBotAdmin(actor: ActorIdentity): boolean
   prepareOutgoing(input: OutgoingMessage): Promise<PreparedOutgoing>
+  canProgressOutgoing?(input: OutgoingMessage): boolean
   invokeApi(call: ApiCall, execute: (args: unknown[]) => Promise<unknown>): Promise<unknown>
 }
 

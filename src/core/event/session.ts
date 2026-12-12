@@ -5,6 +5,7 @@ import { isSegment, normalizeSendable, plainText, seg } from '../message/index.t
 import { createSessionMedia, type MediaMessageResolver, type MediaSourceReader } from '../message/media.ts'
 import { formatTarget } from '../target.ts'
 import type { LruSet } from '../utils/lru.ts'
+import { createProgress, type ProgressProvider, streamProgress } from './progress.ts'
 import type { DialogueOptions, PromptOptions, Session, SessionServices } from './types.ts'
 
 type Wait = (text?: Sendable, options?: PromptOptions) => Promise<Session | null>
@@ -123,6 +124,7 @@ interface SessionFields {
   isBotAdmin: boolean
   sentMessageIds?: LruSet<string>
   mediaReader?: MediaSourceReader
+  progressProvider?: ProgressProvider
   mediaMessageResolver?: MediaMessageResolver
   mediaConversationId?: string
 }
@@ -178,6 +180,8 @@ export function createSession(init: SessionInit, services: SessionServices): Ses
     target,
     message: init.message,
     media,
+    progress: (initial, options) => createProgress(session, init.progressProvider, initial, options),
+    stream: (deltas, options) => streamProgress(session, deltas, options),
     text: plainText(init.message),
     sender: init.sender,
     toMe,

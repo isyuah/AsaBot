@@ -18,6 +18,7 @@ import { DeliveryAttempt, DeliveryError } from '../../core/delivery.ts'
 import { dispatchContext } from '../../core/dispatch/trace.ts'
 import { NotConnectedError, UnsupportedError } from '../../core/errors.ts'
 import type { Session } from '../../core/event/index.ts'
+import type { ProgressProvider } from '../../core/event/progress.ts'
 import {
   isSegment,
   MediaError,
@@ -122,6 +123,7 @@ export const feishuCapabilities = {
     'getGroupMembers',
     'getMessage',
     'media.read',
+    'progress.edit',
     'getForward',
     'kickMember',
     'deleteMessage',
@@ -381,6 +383,79 @@ export class FeishuBotImpl implements FeishuBot {
     )
     if (bytes === undefined) return source
     return this.client.upload(type, bytes, name)
+  }
+
+  progressProvider(): ProgressProvider {
+    return {
+      host: this.host,
+      signal: this.shutdown.signal,
+      open: async ({ target, messageId }, options) => {
+        const markdown = options.format === 'markdown'
+        const card = (text: string) => feishu.message([feishu.markdown(text)])
+        const attempt = new DeliveryAttempt(this, target)
+        let response: z.output<typeof sentSchema> | undefined
+        let thread = target.thread
+        let last: string | undefined
+        const write = async (text: string) => {
+          options.signal?.throwIfAborted()
+          this.assertOnline()
+          if (!response) {
+            const reference = thread?.rootMessageId ?? messageId
+            const output = await this.host.invokeApi(
+              { bot: this, method: 'feishu.replyInThread', args: [target, reference, text] },
+              async (args) => {
+                const [destination, root, content] = z
+                  .tuple([messageTargetSchema, idSchema, z.string().min(1)])
+                  .parse(args)
+                return attempt.request(
+                  () =>
+                    this.client.data('POST', `${messagePath(root)}/reply`, sentSchema, {
+                      data: {
+                        ...(destination.thread && { reply_in_thread: true }),
+                        msg_type: markdown ? 'interactive' : 'text',
+                        content: JSON.stringify(markdown ? card(content) : { text: content }),
+                        uuid: randomUUID(),
+                      },
+                    }),
+                  classifyFeishuSend,
+                )
+              },
+            )
+            response = sentSchema.parse(output)
+            attempt.confirm({ messageId: response.message_id })
+            thread = this.sentThread(response, thread)
+            this.sentMessageIds.add(response.message_id)
+            this.rememberConversation(response.message_id, { ...target, thread })
+          } else if (last !== text) {
+            const id = response.message_id
+            await attempt.request(
+              () => (markdown ? this.feishu.updateCard(id, card(text)) : this.feishu.editMessage(id, text)),
+              classifyFeishuSend,
+            )
+          }
+          last = text
+          options.signal?.throwIfAborted()
+          return response
+        }
+        return {
+          mode: 'edit',
+          minInterval: 500,
+          maxFrameBytes: markdown ? 12000 : 24000,
+          update: async (text) => ({ messageId: (await write(text)).message_id, thread }),
+          finish: async (text) =>
+            this.recordSent(
+              target,
+              await write(text),
+              [markdown ? seg.markdown(text) : seg.text(text)],
+              thread,
+            ),
+          sendPart: (part) => sendTo(this, { ...target, thread }, part),
+          cancel: async () => {
+            if (response && !this.shutdown.signal.aborted) await this.deleteMessage(response.message_id)
+          },
+        }
+      },
+    }
   }
 
   private send(target: MessageTarget, content: Sendable, openThreadAt?: string): Promise<SendResult> {

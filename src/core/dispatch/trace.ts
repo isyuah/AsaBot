@@ -24,6 +24,7 @@ export interface DispatchTrace {
   duration: number
   steps: TraceStep[]
   sent: string[]
+  progress?: { mode: string; frames: number; merged: number; firstFrameMs?: number; outcome: string }[]
 }
 
 export interface DispatchContext {

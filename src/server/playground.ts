@@ -15,7 +15,14 @@ export class Playground {
     this.app = app
     this.virtual = new VirtualAdapter(app, {
       selfId: 'playground',
-      capabilities: { actions: [...botActions.filter((action) => action !== 'call'), 'getAvatarUrl'] },
+      capabilities: {
+        actions: [
+          ...botActions.filter((action) => action !== 'call'),
+          'getAvatarUrl',
+          'progress.stream',
+          'media.read',
+        ],
+      },
     })
     app.apiInterceptors.wrap(this.virtual.bot)
     app.excludeBotFromStats(this.virtual.bot)

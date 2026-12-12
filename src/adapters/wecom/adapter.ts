@@ -126,6 +126,8 @@ export class WecomAdapter implements Adapter {
         : { messageType: 'private' as const }
     const message = incoming(body, bot.media, receivedAt, botName)
     if (!message.length) return
+    const target = { type: channel.messageType, id: channel.groupId ?? actor.userId }
+    const callback = { target, reqId: headers.req_id, deadline: receivedAt + messageWindow }
     const session = createSession(
       {
         ...actor,
@@ -135,6 +137,7 @@ export class WecomAdapter implements Adapter {
         time: body.create_time ? body.create_time * 1000 : receivedAt,
         raw: undefined,
         messageId: body.msgid,
+        progressProvider: bot.progressProvider(callback, running.shutdown.signal),
         message,
         mediaReader: { read: (source, options) => bot.readIncomingMedia(source, options) },
         sender: { userId: actor.userId, nickname: actor.userId },
@@ -143,10 +146,7 @@ export class WecomAdapter implements Adapter {
       },
       this.#host.sessionServices,
     )
-    const target = { type: session.messageType, id: session.groupId ?? session.userId }
-    this.#host.emit(
-      bot.bindSession(session, { target, reqId: headers.req_id, deadline: receivedAt + messageWindow }),
-    )
+    this.#host.emit(bot.bindSession(session, callback))
   }
 
   #event(running: Running, frame: unknown): void {

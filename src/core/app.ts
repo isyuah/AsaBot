@@ -332,11 +332,17 @@ export class App implements AdapterHost {
     return this.dispatcher.whenIdle()
   }
 
+  canProgressOutgoing(input: OutgoingMessage): boolean {
+    return this.outgoing.canProgress(input)
+  }
+
   async prepareOutgoing(input: OutgoingMessage): Promise<PreparedOutgoing> {
+    input.signal?.throwIfAborted()
     const prepared = await this.outgoing.prepare(input)
-    return Array.isArray(prepared)
-      ? lowerMessage(input.bot, prepared, this.logger)
-      : { sent: await this.outgoing.deliver(prepared) }
+    input.signal?.throwIfAborted()
+    if (Array.isArray(prepared)) return lowerMessage(input.bot, prepared, this.logger)
+    input.signal?.throwIfAborted()
+    return { sent: await this.outgoing.deliver(prepared) }
   }
 
   invokeApi(call: ApiCall, execute: (args: unknown[]) => Promise<unknown>): Promise<unknown> {

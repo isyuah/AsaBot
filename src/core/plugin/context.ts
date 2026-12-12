@@ -319,9 +319,9 @@ export class Context<Config = undefined> {
     return this.app.dispatcher.middleware(this.scope, fn, options)
   }
   /** 注册发送前钩子；可修改、拦截或接管发送，返回移除函数。 */
-  beforeSend(fn: BeforeSend, options: { priority?: number } = {}): Disposer {
+  beforeSend(fn: BeforeSend, options: { priority?: number; progress?: boolean } = {}): Disposer {
     this.assertActive()
-    const dispose = this.app.outgoing.add(this.owner, fn, options.priority ?? 0)
+    const dispose = this.app.outgoing.add(this.owner, fn, options.priority ?? 0, options.progress)
     this.controller.signal.addEventListener('abort', dispose, { once: true })
     return () => {
       this.controller.signal.removeEventListener('abort', dispose)
