@@ -153,6 +153,33 @@ async function fixture(
 }
 
 describe('Telegram Bot API', () => {
+  it('routes channel posts without a personal sender and skips edited posts and own echoes', async () => {
+    const t = await fixture()
+    const chat = { type: 'channel', id: -100099, title: 'Test channel' }
+    const post = { chat, date: 1800000000, message_id: 33, text: '/hello@AsaTestBot' }
+    await t.api.push({ update_id: 1, channel_post: post })
+    await t.app.whenIdle()
+    expect(t.api.bodies('getUpdates')[0]?.allowed_updates).toContain('channel_post')
+    expect(t.session()).toMatchObject({
+      target: { type: 'group', id: '-100099' },
+      sender: { userId: '-100099', nickname: chat.title },
+      text: '/hello',
+      toMe: true,
+    })
+    await t.session().reply('收到')
+    expect(t.api.bodies('sendMessage')[0]).toMatchObject({
+      chat_id: '-100099',
+      reply_parameters: { message_id: 33 },
+    })
+    await t.api.push(
+      { update_id: 2, channel_post: { ...post, sender_chat: chat, message_id: 101, text: '收到' } },
+      { update_id: 3, edited_channel_post: post },
+      { update_id: 4, channel_post: { ...post, sender_chat: chat, message_id: 102, text: '新帖' } },
+    )
+    await t.app.whenIdle()
+    expect(t.sessions.map((session) => session.text)).toEqual(['/hello', '新帖'])
+  })
+
   it('persists the poll cursor by bot ID, filters foreign commands, and cancels outstanding polls', async () => {
     const path = await directory()
     const t = await fixture({ directory: path })

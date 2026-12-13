@@ -29,7 +29,7 @@ const entities = z.array(
 const content = z.object({
   message_id: z.int().nonnegative(),
   date: z.int().nonnegative(),
-  chat: z.object({ id: z.int(), type: z.string() }),
+  chat: z.object({ id: z.int(), type: z.string(), title: z.string().optional() }),
   from: userSchema.optional(),
   sender_chat: z.object({ id: z.int(), title: z.string().optional() }).optional(),
   is_topic_message: z.boolean().optional(),

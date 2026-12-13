@@ -1462,6 +1462,7 @@ type HttpInit = RequestInit & { timeout?: Duration; proxy?: boolean | string; ma
 
 ## Telegram 与 Discord
 
+- Telegram 的 `channel_post` 和普通消息共用游标与消息转换。频道按群聊目标路由，优先使用 `sender_chat` 标识发帖方，缺少发帖身份时使用频道本身。默认按机器人账号和已发送的复合消息键过滤自身回显，仅新帖触发分发。
 - 两种驱动各自使用一条出站连接，配置归属 `connections`，通过 `writeOnly` 标记 Bot Token。插件通过 `session.target` 保存平台、账号、聊天和话题，消息 ID 是适配器生成的不透明字符串。业务事件和周期任务使用完整目标，执行时仍受机器人作用域约束。
 - Telegram 使用 Bot API 长轮询。登录时核对 Token 中的账号和 `getMe` 返回的 ID，按连接及账号持久化更新游标。消息键包含聊天 ID，论坛话题使用平台话题 ID 和根消息键。引用附件来自同会话内嵌消息，读取时调用 `getFile`。进度更新编辑原消息，内联按钮通过短键关联交互版本和操作。详见 [Telegram 接入](TELEGRAM.md)。
 - Discord 在启用连接时加载 Gateway SDK，频道映射为群聊，线程保留父频道和线程 ID，私聊按用户寻址。附件使用连接内的临时句柄。斜杠命令先确认，再将第一次同目标回复绑定到该事件的响应，后续进度编辑已发送的消息。组件回调按操作者、会话和交互版本分发。详见 [Discord 接入](DISCORD.md)。

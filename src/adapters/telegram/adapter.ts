@@ -21,6 +21,7 @@ const updates = z.array(
   z.object({
     update_id: z.int().nonnegative(),
     message: z.unknown().optional(),
+    channel_post: z.unknown().optional(),
     callback_query: z.unknown().optional(),
   }),
 )
@@ -100,7 +101,7 @@ export class TelegramAdapter implements Adapter {
             await client.call('getUpdates', {
               offset,
               timeout: this.#config.pollTimeout,
-              allowed_updates: ['message', 'callback_query'],
+              allowed_updates: ['message', 'channel_post', 'callback_query'],
             }),
           )
           signal.throwIfAborted()
@@ -112,7 +113,8 @@ export class TelegramAdapter implements Adapter {
           for (const update of items) {
             signal.throwIfAborted()
             if (offset !== undefined && update.update_id < offset) continue
-            if (update.message) this.#message(current.bot, current.self, update.message)
+            const message = update.message ?? update.channel_post
+            if (message) this.#message(current.bot, current.self, message)
             if (update.callback_query) {
               const query = callbackSchema.safeParse(update.callback_query)
               if (query.success) {
@@ -167,10 +169,13 @@ export class TelegramAdapter implements Adapter {
       return
     }
     const value = parsed.data
-    const group = value.chat.type === 'group' || value.chat.type === 'supergroup'
+    const channel = value.chat.type === 'channel'
+    const group = channel || value.chat.type === 'group' || value.chat.type === 'supergroup'
     if (!group && value.chat.type !== 'private') return
-    const author = value.sender_chat ?? value.from
-    if (!author || (this.#host.ignoreSelf && author.id === self.id)) return
+    const messageId = messageKey(value.chat.id, value.message_id)
+    const author = value.sender_chat ?? value.from ?? (channel ? value.chat : undefined)
+    if (!author) return
+    if (this.#host.ignoreSelf && (value.from?.id === self.id || bot.sentMessageIds.has(messageId))) return
     const actor = { platform, selfId: bot.selfId, userId: String(author.id) }
     const message = incoming(value, self)
     if (!message) return
@@ -183,7 +188,7 @@ export class TelegramAdapter implements Adapter {
         time: value.date * 1000,
         raw,
         bot,
-        messageId: messageKey(value.chat.id, value.message_id),
+        messageId,
         ...(group ? { messageType: 'group', groupId: String(value.chat.id) } : { messageType: 'private' }),
         message,
         thread: threadOf(value),
