@@ -77,6 +77,16 @@ connections:
   #     botId: ${WECOM_BOT_ID}
   #     secret: ${WECOM_BOT_SECRET}
   #     botName: 研发助手
+  # - id: telegram-main
+  #   name: Telegram 主机器人
+  #   adapter: telegram
+  #   config:
+  #     token: ${TELEGRAM_BOT_TOKEN}
+  # - id: discord-main
+  #   name: Discord 主机器人
+  #   adapter: discord
+  #   config:
+  #     token: ${DISCORD_BOT_TOKEN}
 
 pluginLoader:
   # 从这些目录加载插件入口文件

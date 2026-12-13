@@ -136,6 +136,13 @@ connections:
 
 在 OneBot 实现中配置 OneBot 11 Universal WebSocket 客户端，地址填 `ws://<host>:5140/connections/onebot-reverse/onebot/v11/ws`，token 与 `ONEBOT_REVERSE_TOKEN` 一致。对端需发送 `X-Self-ID`；多个账号可以连接同一地址。Compose 默认只在宿主机本地发布端口，远程客户端需通过反向代理访问，或将端口发布到受控网络接口。在 TLS 代理后使用 `wss://<域名>/connections/onebot-reverse/onebot/v11/ws`。
 
+## Telegram 和 Discord
+
+每个机器人在「适配器」中单独创建连接，或在 `connections` 中引用环境变量 `TELEGRAM_BOT_TOKEN`、`DISCORD_BOT_TOKEN`。容器部署时将对应变量传给运行 AsaBot 的容器。两个驱动都由服务端发起出站连接，无需开放公网回调端口。
+
+- Telegram 需要访问 Bot API 的 HTTPS 服务。迁移时先停掉旧的轮询进程，使用过 Webhook 的账号需先解除 Webhook。参见 [Telegram 接入](TELEGRAM.md)。
+- Discord 需要访问 Gateway WebSocket、REST API 和附件 CDN。安装应用时授予机器人及应用命令权限。参见 [Discord 接入](DISCORD.md)。
+
 ## HTTPS 反向代理
 
 面板对外开放时，务必通过 HTTPS 反向代理访问，并只将 AsaBot 端口暴露给代理或可信网络。代理要保留原始 `Host`（包括非默认端口），以通过面板的 Origin 检查；同时使用 HTTP/1.1 转发 `Upgrade` 和 `Connection`，让面板实时推送及反向 WebSocket 正常工作。下面是 Nginx 配置要点，证书、域名和监听地址需按实际环境替换：

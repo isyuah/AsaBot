@@ -1,10 +1,12 @@
 import { z } from 'zod'
 import { type Adapter, defineAdapter } from '../core/adapter.ts'
+import { discordDefinition } from './discord/index.ts'
 import { FeishuAdapter } from './feishu/adapter.ts'
 import { feishuCapabilities } from './feishu/bot.ts'
 import { feishuSchema } from './feishu/config.ts'
 import { OneBotAdapter, onebotCapabilities } from './onebot11/adapter.ts'
 import { onebot11Schema } from './onebot11/config.ts'
+import { telegramDefinition } from './telegram/index.ts'
 import { wecomDefinition } from './wecom/index.ts'
 import { weixinClawbot } from './weixin-clawbot/index.ts'
 
@@ -85,4 +87,6 @@ export const adapters = [
   }),
   wecomDefinition,
   weixinClawbot,
+  telegramDefinition,
+  discordDefinition,
 ]

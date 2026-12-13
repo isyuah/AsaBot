@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,8 +11,64 @@ import { z } from 'zod'
 import { createApp } from '../src/bootstrap.ts'
 import { defineAdapter } from '../src/core/adapter.ts'
 import { configSchema } from '../src/core/config/schema.ts'
+import { SettingsService, SettingsValidationError } from '../src/server/settings.ts'
 
 describe('adapter registration', () => {
+  it('keeps Telegram and Discord tokens isolated when saving or replacing a connection', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'asabot-bot-connections-'))
+    const telegram = {
+      id: 'tg',
+      name: 'Telegram',
+      adapter: 'telegram',
+      enabled: false,
+      config: { token: `123456:${randomUUID()}` },
+    }
+    const discord = {
+      id: 'dc',
+      name: 'Discord',
+      adapter: 'discord',
+      enabled: false,
+      config: { token: randomUUID() },
+    }
+    const app = createApp(
+      configSchema.parse({
+        dataDir: directory,
+        pluginLoader: { dirs: [], hotReload: false },
+        connections: [telegram, discord],
+      }),
+      { logger: pino({ level: 'silent' }) },
+    )
+    try {
+      await app.start()
+      const settings = new SettingsService(app)
+      const masked = { token: '********' }
+      expect(await settings.connections()).toMatchObject([
+        { platform: 'telegram', state: 'disabled', config: masked },
+        { platform: 'discord', state: 'disabled', config: masked },
+      ])
+      await settings.saveConnection({ ...discord, config: { ...masked, messageContent: true } })
+      await expect(settings.saveConnection({ ...discord, id: telegram.id, config: masked })).rejects.toThrow(
+        SettingsValidationError,
+      )
+      await expect(
+        settings.saveConnection({
+          ...telegram,
+          id: 'duplicate',
+          config: { token: `123456:${randomUUID()}` },
+        }),
+      ).rejects.toMatchObject({
+        issues: [{ path: 'connections', message: expect.stringContaining('telegram:123456') }],
+      })
+      expect(app.config.connections).toMatchObject([
+        telegram,
+        { ...discord, config: { ...discord.config, messageContent: true } },
+      ])
+    } finally {
+      await app.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it('reports adapter configuration errors with their full paths', () => {
     const config = configSchema.parse({
       connections: [
