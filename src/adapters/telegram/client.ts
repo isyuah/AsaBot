@@ -58,7 +58,11 @@ export class TelegramClient {
     this.signal = signal
   }
 
-  async call(method: string, params: Parameters = {}, signal?: AbortSignal): Promise<unknown> {
+  async call(
+    method: string,
+    params: Parameters | (() => Record<string, unknown>) = {},
+    signal?: AbortSignal,
+  ): Promise<unknown> {
     if (!/^[a-zA-Z][a-zA-Z0-9]+$/.test(method)) throw new TypeError('无效的 Telegram API 方法')
     const polling = method === 'getUpdates'
     const timeout = this.#config.requestTimeout + (polling ? this.#config.pollTimeout * 1000 : 0)
@@ -66,7 +70,7 @@ export class TelegramClient {
     const deadline = Date.now() + timeout
     const combined = AbortSignal.any([cancel, AbortSignal.timeout(timeout)])
     const multipart = params instanceof FormData
-    const body = multipart ? params : JSON.stringify(params)
+    const body = multipart ? params : typeof params === 'function' ? params : JSON.stringify(params)
     for (let attempt = 0; ; attempt++) {
       try {
         // Only a confirmed 429 can be retried safely for non-idempotent sends.
@@ -77,7 +81,7 @@ export class TelegramClient {
         combined.throwIfAborted()
         const response = await this.#fetch(`https://api.telegram.org/bot${this.#config.token}/${method}`, {
           method: 'POST',
-          body,
+          body: typeof body === 'function' ? JSON.stringify(body()) : body,
           redirect: 'error',
           signal: combined,
           headers: multipart ? undefined : { 'content-type': 'application/json' },

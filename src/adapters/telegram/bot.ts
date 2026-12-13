@@ -43,6 +43,9 @@ export const telegramCapabilities: BotCapabilities = {
     'deleteMessage',
     'getSelf',
     'getGroupMember',
+    'muteMember',
+    'kickMember',
+    'setMemberCard',
     'call',
     'media.read',
     'progress.edit',
@@ -56,6 +59,7 @@ export const telegramCapabilities: BotCapabilities = {
 export interface TelegramBot extends Bot {
   readonly platform: typeof platform
   readonly username: string
+  call(action: string, params?: Record<string, unknown> | FormData): Promise<unknown>
 }
 export interface TelegramSession extends Session {
   readonly platform: typeof platform
@@ -63,7 +67,35 @@ export interface TelegramSession extends Session {
   readonly raw: TelegramMessage
 }
 
-const member = z.object({ status: z.string(), user: userSchema, custom_title: z.string().optional() })
+const member = z.object({
+  status: z.string(),
+  user: userSchema,
+  custom_title: z.string().optional(),
+  tag: z.string().optional(),
+})
+const memberId = z
+  .string()
+  .regex(/^[1-9]\d*$/)
+  .transform(Number)
+  .pipe(z.int().positive())
+const permissions = [
+  'can_send_messages',
+  'can_send_audios',
+  'can_send_documents',
+  'can_send_photos',
+  'can_send_videos',
+  'can_send_video_notes',
+  'can_send_voice_notes',
+  'can_send_polls',
+  'can_send_other_messages',
+  'can_add_web_page_previews',
+  'can_react_to_messages',
+  'can_edit_tag',
+  'can_change_info',
+  'can_invite_users',
+  'can_pin_messages',
+  'can_manage_topics',
+]
 const resultSchema = z.object({ messageId: z.string() })
 const textSchema = z.string().min(1).max(4096)
 
@@ -123,19 +155,20 @@ export class TelegramBotImpl implements TelegramBot {
     const info = member.parse(
       await this.#client.call('getChatMember', {
         chat_id: groupId,
-        user_id: z.int().positive().parse(Number(userId)),
+        user_id: memberId.parse(userId),
       }),
     )
     return {
       groupId,
       userId: String(info.user.id),
       nickname: nameOf(info.user),
-      card: info.custom_title,
+      card: info.tag ?? info.custom_title,
+      title: info.custom_title,
       role: info.status === 'creator' ? 'owner' : info.status === 'administrator' ? 'admin' : 'member',
     }
   }
 
-  async call(action: string, params?: Record<string, unknown>) {
+  async call(action: string, params?: Record<string, unknown> | FormData) {
     this.#assertOnline()
     if (/^(getupdates|setwebhook|deletewebhook|logout|close)$/i.test(action))
       throw new UnsupportedError(platform, action)
@@ -371,14 +404,39 @@ export class TelegramBotImpl implements TelegramBot {
   async getGroupMembers(): Promise<never> {
     throw new UnsupportedError(platform, 'getGroupMembers')
   }
-  async muteMember(): Promise<never> {
-    throw new UnsupportedError(platform, 'muteMember')
+  async muteMember(groupId: string, userId: string, duration: number): Promise<void> {
+    this.#assertOnline()
+    // Telegram interprets deadlines outside 30 s to 366 days as a permanent restriction.
+    if (duration !== 0 && (!Number.isSafeInteger(duration) || duration < 30000 || duration > 366 * 86400000))
+      throw new RangeError('Telegram 禁言时间应为 30 秒到 366 天，或 0 解除禁言')
+    const user = memberId.parse(userId)
+    // Retry-after can exceed the requested duration. Start the clock on each actual request,
+    // reserving five seconds of transit time near the permanent restriction threshold.
+    const seconds = Math.max(35, Math.ceil(duration / 1000))
+    await this.#client.call('restrictChatMember', () => ({
+      chat_id: groupId,
+      user_id: user,
+      permissions: Object.fromEntries(permissions.map((name) => [name, duration === 0])),
+      use_independent_chat_permissions: true,
+      until_date: duration ? Math.floor(Date.now() / 1000) + seconds : 0,
+    }))
   }
-  async kickMember(): Promise<never> {
-    throw new UnsupportedError(platform, 'kickMember')
+  async kickMember(groupId: string, userId: string, options?: { rejectRequest?: boolean }): Promise<void> {
+    this.#assertOnline()
+    // unbanChatMember also removes current members and allows them to rejoin in a single call.
+    await this.#client.call(options?.rejectRequest ? 'banChatMember' : 'unbanChatMember', {
+      chat_id: groupId,
+      user_id: memberId.parse(userId),
+    })
   }
-  async setMemberCard(): Promise<never> {
-    throw new UnsupportedError(platform, 'setMemberCard')
+  async setMemberCard(groupId: string, userId: string, card: string): Promise<void> {
+    this.#assertOnline()
+    if ([...card].length > 16) throw new RangeError('Telegram 成员标签最多 16 个字符')
+    await this.#client.call('setChatMemberTag', {
+      chat_id: groupId,
+      user_id: memberId.parse(userId),
+      tag: card,
+    })
   }
   async getFriendList(): Promise<never> {
     throw new UnsupportedError(platform, 'getFriendList')

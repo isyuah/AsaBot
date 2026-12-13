@@ -33,6 +33,12 @@ const threadId = z
 export function destination(target: MessageTarget) {
   const chat_id = target.id
   if (!target.thread) return { chat_id }
+  if (target.thread.id.startsWith('dm:')) {
+    const direct_messages_topic_id = threadId.parse(target.thread.id.slice(3))
+    if (target.thread.rootMessageId !== `${chat_id}:dm:${direct_messages_topic_id}`)
+      throw new TypeError('无效的 Telegram 频道私信话题')
+    return { chat_id, direct_messages_topic_id }
+  }
   const message_thread_id = threadId.parse(target.thread.id)
   if (target.thread.rootMessageId !== messageKey(chat_id, message_thread_id))
     throw new TypeError('无效的 Telegram 话题根消息')
@@ -167,6 +173,14 @@ export async function mediaRequest(
   signal: AbortSignal,
 ) {
   const source = segment.data.file
+  if ('telegramKind' in segment.data && segment.data.telegramKind === 'live_photo') {
+    const fileId = z.string().regex(/^[\w-]+$/)
+    const { file, telegramPhoto } = z.object({ file: fileId, telegramPhoto: fileId }).parse(segment.data)
+    return {
+      method: 'sendLivePhoto',
+      body: { ...params, live_photo: file, photo: telegramPhoto },
+    }
+  }
   const kind =
     'telegramKind' in segment.data
       ? z

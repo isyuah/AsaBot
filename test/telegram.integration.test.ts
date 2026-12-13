@@ -6,9 +6,12 @@ import pino from 'pino'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
+  isTelegramNotice,
   isTelegramSession,
   TelegramAdapter,
+  type TelegramNotice,
   type TelegramSession,
+  type TelegramUpdateType,
   telegramDefinition,
   telegramSchema,
 } from '../src/adapters/telegram/index.ts'
@@ -99,6 +102,7 @@ async function fixture(
     directory?: string
     api?: BotApi
     hold?: boolean
+    allowedUpdates?: TelegramUpdateType[]
   } = {},
 ) {
   const api = options.api ?? new BotApi()
@@ -108,7 +112,13 @@ async function fixture(
     dataDir: options.directory ?? (await directory()),
     pluginLoader: { dirs: [], hotReload: false },
     connections: [
-      { id: 'primary', name: 'TG', adapter: 'telegram-fixture', enabled: true, config: { token } },
+      {
+        id: 'primary',
+        name: 'TG',
+        adapter: 'telegram-fixture',
+        enabled: true,
+        config: { token, allowedUpdates: options.allowedUpdates },
+      },
     ],
   })
   const app = createApp(config, {
@@ -127,6 +137,10 @@ async function fixture(
     ],
   })
   const sessions: TelegramSession[] = []
+  const notices: TelegramNotice[] = []
+  app.events.on('notice.telegram', (event) => {
+    if (isTelegramNotice(event)) notices.push(event)
+  })
   const release = Promise.withResolvers<void>()
   app.events.on('message', async (session) => {
     if (isTelegramSession(session)) sessions.push(session)
@@ -144,6 +158,7 @@ async function fixture(
     token,
     logs,
     sessions,
+    notices,
     session(index = 0) {
       const value = sessions[index]
       if (!value) throw new Error('Missing session')
@@ -178,6 +193,252 @@ describe('Telegram Bot API', () => {
     )
     await t.app.whenIdle()
     expect(t.sessions.map((session) => session.text)).toEqual(['/hello', '新帖'])
+    expect(t.notices).toMatchObject([
+      {
+        name: 'notice.telegram.edited_channel_post',
+        messageId: '-100099:33',
+        groupId: '-100099',
+        userId: '-100099',
+      },
+    ])
+  })
+
+  it('subscribes to and dispatches the Bot API 10.5 update families with their actor and chat scopes', async () => {
+    const t = await fixture()
+    const chat = { ...group, type: 'channel' }
+    const base = { chat: group, date: incoming.date, from: user }
+    const membership = {
+      ...base,
+      old_chat_member: { status: 'left', user },
+      new_chat_member: { status: 'member', user },
+    }
+    const query = { id: 'id', from: user }
+    const source = { source: 'premium', user }
+    const frames: Record<TelegramUpdateType, unknown> = {
+      message: { ...incoming, text: '普通消息' },
+      channel_post: { ...incoming, chat, text: '新帖' },
+      edited_message: { ...incoming, ...topic, edit_date: incoming.date + 1, text: '/start' },
+      edited_channel_post: { ...incoming, chat, text: '/start' },
+      business_connection: {
+        id: 'business',
+        user,
+        date: incoming.date,
+        user_chat_id: user.id,
+        is_enabled: true,
+      },
+      business_message: { ...incoming, business_connection_id: 'business', text: '问候' },
+      edited_business_message: { ...incoming, business_connection_id: 'business', text: '改好' },
+      deleted_business_messages: { business_connection_id: 'business', chat: privateChat, message_ids: [33] },
+      guest_message: { ...incoming, guest_query_id: 'guest', text: 'guest' },
+      message_reaction: {
+        chat: group,
+        user,
+        date: incoming.date,
+        message_id: 5,
+        old_reaction: [{ type: 'emoji', emoji: '👍' }],
+        new_reaction: [],
+      },
+      message_reaction_count: {
+        chat,
+        date: incoming.date,
+        message_id: 6,
+        reactions: [{ type: { type: 'paid' }, total_count: 2 }],
+      },
+      inline_query: { ...query, query: 'search', offset: '' },
+      chosen_inline_result: { from: user, result_id: 'r', query: 'search' },
+      callback_query: { ...query, inline_message_id: 'msg', data: 'custom' },
+      widget_query: { ...query, chat: group, message_id: 22, data: 'widget' },
+      shared_widget_query: { ...query, data: 'shared', widget_id: 'w' },
+      shipping_query: { ...query, invoice_payload: 'invoice', shipping_address: {} },
+      pre_checkout_query: { ...query, invoice_payload: 'invoice', currency: 'XTR', total_amount: 12 },
+      purchased_paid_media: { from: user, paid_media_payload: 'media' },
+      poll: {
+        id: 'p',
+        question: '?',
+        options: [{ text: 'yes', voter_count: 1 }],
+        total_voter_count: 1,
+        is_anonymous: false,
+        is_closed: true,
+        type: 'regular',
+        allows_multiple_answers: false,
+      },
+      poll_answer: { poll_id: 'p', voter_chat: chat, option_ids: [] },
+      my_chat_member: { ...membership, chat: privateChat },
+      chat_member: membership,
+      chat_join_request: { ...base, user_chat_id: user.id, bio: '加入' },
+      chat_boost: { chat, boost: { boost_id: 'boost', add_date: 1, expiration_date: 2, source } },
+      removed_chat_boost: { chat, boost_id: 'boost', remove_date: 2, source },
+      managed_bot: { user, bot: self },
+      subscription: { user, invoice_payload: 'invoice', state: 'active' },
+      stopped_message_generation: { chat: privateChat, draft_id: 1 },
+    }
+    await t.api.push(
+      ...Object.entries(frames).map(([type, payload], index) => ({ update_id: index + 1, [type]: payload })),
+    )
+    await t.app.whenIdle()
+    expect(t.api.bodies('getUpdates')[0]?.allowed_updates).toEqual(
+      expect.arrayContaining(Object.keys(frames)),
+    )
+    expect(t.sessions.map((item) => item.text)).toEqual(['普通消息', '新帖'])
+    expect(t.notices.map((item) => item.platformType).sort()).toEqual(
+      Object.keys(frames)
+        .filter((type) => !['message', 'channel_post'].includes(type))
+        .sort(),
+    )
+    expect(t.notices.find((item) => item.platformType === 'edited_message')).toMatchObject({
+      time: (incoming.date + 1) * 1000,
+      thread: { id: '29' },
+      messageId: '-100001:33',
+    })
+    expect(t.notices.find((item) => item.platformType === 'message_reaction')).toMatchObject({
+      userId: '31',
+      groupId: String(group.id),
+      messageId: '-100001:5',
+      raw: { new_reaction: [] },
+    })
+    expect(t.notices.find((item) => item.platformType === 'poll_answer')).toMatchObject({
+      userId: String(group.id),
+      raw: { option_ids: [] },
+    })
+    expect(t.api.bodies('answerCallbackQuery')).toEqual([])
+  })
+
+  it('filters queued updates after a subscription change and skips malformed payloads without blocking the cursor', async () => {
+    const t = await fixture({ allowedUpdates: ['inline_query', 'callback_query'] })
+    await t.api.push(
+      { update_id: 5, message: { ...incoming, text: '/help' } },
+      { update_id: 6, inline_query: { query: t.token } },
+      {
+        update_id: 7,
+        callback_query: {
+          id: 'c',
+          message: { ...incoming, ...topic, from: self },
+          from: user,
+          data: 'external',
+        },
+      },
+    )
+    await t.app.whenIdle()
+    expect(t.api.bodies('getUpdates').at(-1)).toMatchObject({
+      offset: 8,
+      allowed_updates: ['inline_query', 'callback_query'],
+    })
+    expect(t.sessions).toEqual([])
+    expect(t.notices).toMatchObject([
+      { platformType: 'callback_query', userId: '31', groupId: String(group.id), thread: { id: '29' } },
+    ])
+    expect(t.logs.join('')).not.toContain(t.token)
+  })
+
+  it('deduplicates membership service messages, tracks restricted members and answers both join request modes', async () => {
+    const t = await fixture()
+    const changes: unknown[] = []
+    t.app.events.on('notice.member', (event) => {
+      changes.push(event)
+    })
+    t.app.events.on('request.group.join', async (event) => {
+      if (event.comment === 'accept') await event.approve()
+      else await event.reject()
+    })
+    const base = { date: incoming.date, chat: group, from: { ...user, id: 99 } }
+    const member = { user, status: 'member' }
+    const restricted = {
+      ...member,
+      status: 'restricted',
+      is_member: true,
+      can_send_messages: false,
+      until_date: incoming.date + 60,
+    }
+    const admin = { ...member, status: 'administrator' }
+    const change = (update_id: number, old_chat_member: unknown, new_chat_member: unknown) => ({
+      update_id,
+      chat_member: { ...base, old_chat_member, new_chat_member },
+    })
+    await t.api.push(
+      { update_id: 1, message: { ...incoming, ...base, new_chat_members: [user] } },
+      change(2, { user, status: 'left' }, member),
+      change(3, member, restricted),
+      change(4, restricted, admin),
+      change(5, admin, { ...restricted, is_member: false }),
+      { update_id: 6, message: { ...incoming, ...base, left_chat_member: user } },
+      { update_id: 7, chat_join_request: { ...base, from: user, bio: 'accept' } },
+      { update_id: 8, chat_join_request: { ...base, from: user, query_id: 'q' } },
+    )
+    await t.app.whenIdle()
+    expect(changes).toMatchObject([
+      { name: 'notice.member.join', userId: '31', operatorId: '99', joinType: 'invite' },
+      { name: 'notice.member.mute', duration: 60000 },
+      { name: 'notice.member.role', role: 'admin' },
+      { name: 'notice.member.unmute' },
+      { name: 'notice.member.leave', reason: 'kick' },
+    ])
+    expect(t.api.bodies('approveChatJoinRequest')).toEqual([{ chat_id: group.id, user_id: user.id }])
+    expect(t.api.bodies('answerChatJoinRequestQuery')).toEqual([
+      { chat_join_request_query_id: 'q', result: 'decline' },
+    ])
+  })
+
+  it('uses bounded restrictions, reversible removal, member tags and multipart platform calls', async () => {
+    const t = await fixture()
+    await t.api.push({ update_id: 1, message: { ...incoming, text: '管理' } })
+    const bot = t.session().bot
+    const id = String(group.id)
+    await expect(bot.muteMember(id, '31', 20000)).rejects.toThrow(RangeError)
+    await expect(bot.muteMember(id, '31', 367 * 86400000)).rejects.toThrow(RangeError)
+    await bot.muteMember(id, '31', 60000)
+    await bot.muteMember(id, '31', 0)
+    expect(t.api.bodies('restrictChatMember')).toMatchObject([
+      {
+        chat_id: id,
+        user_id: 31,
+        permissions: { can_send_messages: false, can_send_photos: false },
+        until_date: expect.any(Number),
+      },
+      { permissions: { can_send_messages: true, can_send_photos: true }, until_date: 0 },
+    ])
+    await bot.kickMember(id, '31')
+    await bot.kickMember(id, '31', { rejectRequest: true })
+    expect(t.api.bodies('unbanChatMember')).toEqual([{ chat_id: id, user_id: 31 }])
+    expect(t.api.bodies('banChatMember')).toEqual([{ chat_id: id, user_id: 31 }])
+    await bot.setMemberCard(id, '31', '维护者')
+    expect(t.api.bodies('setChatMemberTag')).toEqual([{ chat_id: id, user_id: 31, tag: '维护者' }])
+    const form = new FormData()
+    form.set('photo', new Blob(['abc']), 'photo.jpg')
+    await bot.call('setChatPhoto', form)
+    expect(t.api.bodies('setChatPhoto')[0]?.photo).toMatchObject({ name: 'photo.jpg', size: 3 })
+    await expect(bot.call('setWebhook', form)).rejects.toThrow()
+  })
+
+  it('routes channel direct messages back to their topic and preserves live photo media', async () => {
+    const t = await fixture({ hold: true })
+    const chat = { ...group, is_direct_messages: true }
+    const photo = [{ file_id: 'still' }]
+    await t.api.push({
+      update_id: 1,
+      message: {
+        ...incoming,
+        chat,
+        direct_messages_topic: { topic_id: 89, user },
+        live_photo: { file_id: 'movie', photo },
+        photo,
+      },
+    })
+    const session = t.session()
+    expect((await session.media.list()).map((media) => media.kind)).toEqual(['image', 'video'])
+    await session.reply('已收')
+    expect(t.api.bodies('sendMessage')[0]).toMatchObject({
+      chat_id: String(group.id),
+      direct_messages_topic_id: 89,
+      reply_parameters: { message_id: 33 },
+    })
+    const video = session.message.find((item) => item.type === 'video')
+    if (!video) throw new Error('Missing live photo')
+    await session.send(video)
+    expect(t.api.bodies('sendLivePhoto')[0]).toMatchObject({
+      direct_messages_topic_id: 89,
+      live_photo: 'movie',
+      photo: 'still',
+    })
   })
 
   it('persists the poll cursor by bot ID, filters foreign commands, and cancels outstanding polls', async () => {

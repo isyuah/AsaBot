@@ -6,23 +6,21 @@ import { createSession } from '../../core/event/index.ts'
 import { TelegramBotImpl } from './bot.ts'
 import { TelegramApiError, TelegramClient } from './client.ts'
 import { accountId, platform, type TelegramConfig, telegramSchema } from './config.ts'
+import { TelegramEvents } from './events.ts'
 import {
-  callbackSchema,
   incoming,
   messageKey,
-  messageSchema,
   nameOf,
   selfSchema,
+  type TelegramMessage,
   type TelegramSelf,
   threadOf,
 } from './incoming.ts'
+import { telegramUpdate, telegramUpdateTypes } from './updates.ts'
 
 const updates = z.array(
-  z.object({
+  z.looseObject({
     update_id: z.int().nonnegative(),
-    message: z.unknown().optional(),
-    channel_post: z.unknown().optional(),
-    callback_query: z.unknown().optional(),
   }),
 )
 const cursor = z.int().nonnegative().optional()
@@ -78,7 +76,8 @@ export class TelegramAdapter implements Adapter {
     const key = `telegram.offset.${selfId}`
     let offset: number | undefined
     let expiresAt = 0
-    let current: { bot: TelegramBotImpl; self: TelegramSelf } | undefined
+    const allowed = new Set(this.#config.allowedUpdates ?? telegramUpdateTypes)
+    let current: { bot: TelegramBotImpl; self: TelegramSelf; events: TelegramEvents } | undefined
     let attempts = 0
     connection?.update({ state: 'connecting' })
     try {
@@ -90,7 +89,7 @@ export class TelegramAdapter implements Adapter {
             if (String(self.id) !== selfId) throw new TelegramApiError(401)
             const bot = new TelegramBotImpl(self, this.#host, client)
             this.#host.registerBot(bot)
-            current = { bot, self }
+            current = { bot, self, events: new TelegramEvents(this.#host, bot) }
             this.#host.setBotInfo(bot, { connection: 'Telegram Bot API 长轮询' })
             bot.setStatus('online')
             connection?.update({ state: 'online', nextRetryAt: undefined })
@@ -101,7 +100,7 @@ export class TelegramAdapter implements Adapter {
             await client.call('getUpdates', {
               offset,
               timeout: this.#config.pollTimeout,
-              allowed_updates: ['message', 'channel_post', 'callback_query'],
+              allowed_updates: [...allowed],
             }),
           )
           signal.throwIfAborted()
@@ -113,13 +112,21 @@ export class TelegramAdapter implements Adapter {
           for (const update of items) {
             signal.throwIfAborted()
             if (offset !== undefined && update.update_id < offset) continue
-            const message = update.message ?? update.channel_post
-            if (message) this.#message(current.bot, current.self, message)
-            if (update.callback_query) {
-              const query = callbackSchema.safeParse(update.callback_query)
-              if (query.success) {
+            const parsed = telegramUpdate.safeParse(update)
+            const type = telegramUpdateTypes.find((key) => update[key] !== undefined)
+            if (!parsed.success || !type) {
+              logger.warn({ platform, selfId, updateId: update.update_id, type }, '忽略无效的 Telegram 更新')
+            } else if (allowed.has(type)) {
+              const data = parsed.data
+              const message = data.message ?? data.channel_post
+              const query = data.callback_query
+              if (message) {
+                current.events.service(message)
+                if (!this.#message(current.bot, current.self, message))
+                  current.events.dispatch(update.update_id, type, data)
+              } else if (query?.data?.startsWith('asa:')) {
                 try {
-                  await current.bot.callback(query.data)
+                  await current.bot.callback(query)
                 } catch (error) {
                   signal.throwIfAborted()
                   logger.warn(
@@ -127,7 +134,7 @@ export class TelegramAdapter implements Adapter {
                     'Telegram 按钮回执失败',
                   )
                 }
-              }
+              } else current.events.dispatch(update.update_id, type, data)
             }
             signal.throwIfAborted()
             offset = update.update_id + 1
@@ -162,23 +169,17 @@ export class TelegramAdapter implements Adapter {
     }
   }
 
-  #message(bot: TelegramBotImpl, self: TelegramSelf, raw: unknown) {
-    const parsed = messageSchema.safeParse(raw)
-    if (!parsed.success) {
-      this.#host.logger.warn({ platform, selfId: bot.selfId }, '忽略格式无效的 Telegram 消息')
-      return
-    }
-    const value = parsed.data
+  #message(bot: TelegramBotImpl, self: TelegramSelf, value: TelegramMessage): boolean {
     const channel = value.chat.type === 'channel'
     const group = channel || value.chat.type === 'group' || value.chat.type === 'supergroup'
-    if (!group && value.chat.type !== 'private') return
     const messageId = messageKey(value.chat.id, value.message_id)
     const author = value.sender_chat ?? value.from ?? (channel ? value.chat : undefined)
-    if (!author) return
-    if (this.#host.ignoreSelf && (value.from?.id === self.id || bot.sentMessageIds.has(messageId))) return
+    if (!author) return false
+    if (this.#host.ignoreSelf && (value.from?.id === self.id || bot.sentMessageIds.has(messageId)))
+      return true
     const actor = { platform, selfId: bot.selfId, userId: String(author.id) }
     const message = incoming(value, self)
-    if (!message) return
+    if (!message) return !!(value.text ?? value.caption)
     const reply = value.reply_to_message
     if (reply?.from?.id === self.id) bot.sentMessageIds.add(messageKey(reply.chat.id, reply.message_id))
     const session = createSession(
@@ -186,7 +187,7 @@ export class TelegramAdapter implements Adapter {
         ...actor,
         id: randomUUID(),
         time: value.date * 1000,
-        raw,
+        raw: value,
         bot,
         messageId,
         ...(group ? { messageType: 'group', groupId: String(value.chat.id) } : { messageType: 'private' }),
@@ -194,7 +195,11 @@ export class TelegramAdapter implements Adapter {
         thread: threadOf(value),
         sender: {
           userId: actor.userId,
-          nickname: 'first_name' in author ? nameOf(author) : (author.title ?? actor.userId),
+          nickname: value.sender_chat
+            ? (value.sender_chat.title ?? actor.userId)
+            : value.from
+              ? nameOf(value.from)
+              : (value.chat.title ?? actor.userId),
         },
         isSuperuser: this.#host.isSuperuser(actor),
         isBotAdmin: this.#host.isBotAdmin(actor),
@@ -206,5 +211,6 @@ export class TelegramAdapter implements Adapter {
       this.#host.sessionServices,
     )
     this.#host.emit(session)
+    return true
   }
 }
