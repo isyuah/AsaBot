@@ -571,16 +571,13 @@ export function createSessionMedia(input: SessionMediaInput, mediaReader?: Media
     }
     const result = await read(sourceInput, options)
     let bytes: Buffer | undefined = result.data
-    let closed = false
     const signal = options.signal
     const close = async (): Promise<void> => {
-      if (closed) return
-      closed = true
       bytes = undefined
     }
     const chunks = (async function* (): AsyncGenerator<Uint8Array> {
       try {
-        while (bytes && !closed) {
+        while (bytes?.length) {
           signal?.throwIfAborted()
           const part = bytes.subarray(0, maxChunkBytes)
           bytes = bytes.subarray(part.length)

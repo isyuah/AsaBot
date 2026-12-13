@@ -97,6 +97,20 @@ describe('session media', () => {
     expect(reader).toHaveBeenCalledTimes(1)
   })
 
+  it('ends the buffered stream immediately after the last byte', async () => {
+    const file = seg.file('buffered')
+    const data = Buffer.from('abc')
+    const current = session([file], { read: async () => data })
+    const stream = await current.media.open(file)
+    const iterator = stream.chunks[Symbol.asyncIterator]()
+    try {
+      expect(await iterator.next()).toEqual({ done: false, value: data })
+      expect((await iterator.next()).done).toBe(true)
+    } finally {
+      await stream.close()
+    }
+  })
+
   it('streams from adapters directly and closes after an early exit', async () => {
     const image = seg.image('stream-image')
     const close = vi.fn(async () => {})
