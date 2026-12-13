@@ -1,0 +1,406 @@
+import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import type { AdapterHost } from '../../core/adapter.ts'
+import type {
+  Bot,
+  BotCapabilities,
+  GroupMemberInfo,
+  MessageTarget,
+  SendResult,
+  ThreadTarget,
+} from '../../core/bot.ts'
+import { DeliveryAttempt } from '../../core/delivery.ts'
+import { dispatchContext } from '../../core/dispatch/trace.ts'
+import { NotConnectedError, UnsupportedError } from '../../core/errors.ts'
+import type { Session } from '../../core/event/index.ts'
+import type { ProgressProvider } from '../../core/event/progress.ts'
+import type { InteractionCard, InteractionProvider } from '../../core/interaction/types.ts'
+import { type Message, normalizeSendable, type Sendable, seg } from '../../core/message/index.ts'
+import type { MediaSourceReader, MediaSourceStream } from '../../core/message/media.ts'
+import { LruSet } from '../../core/utils/lru.ts'
+import { classifySend, TelegramApiError, type TelegramClient } from './client.ts'
+import { platform } from './config.ts'
+import {
+  messageKey,
+  nameOf,
+  parseMessageKey,
+  type TelegramCallback,
+  type TelegramMessage,
+  type TelegramSelf,
+  threadOf,
+  userSchema,
+} from './incoming.ts'
+import { canPresent, keyboard } from './interactions.ts'
+import { destination, mediaRequest, outgoing, sentMessage } from './outgoing.ts'
+
+export const telegramCapabilities: BotCapabilities = {
+  segments: ['text', 'at', 'reply', 'image', 'audio', 'video', 'file', 'telegram:keyboard'],
+  textStyles: ['bold', 'italic', 'underline', 'strike', 'code', 'spoiler'],
+  actions: [
+    'sendPrivate',
+    'sendGroup',
+    'sendThread',
+    'deleteMessage',
+    'getSelf',
+    'getGroupMember',
+    'call',
+    'media.read',
+    'progress.edit',
+    'interaction.cards',
+    'telegram.downloadMedia',
+    'telegram.sendText',
+    'telegram.editText',
+    'telegram.closeKeyboard',
+  ],
+}
+export interface TelegramBot extends Bot {
+  readonly platform: typeof platform
+  readonly username: string
+}
+export interface TelegramSession extends Session {
+  readonly platform: typeof platform
+  readonly bot: TelegramBot
+  readonly raw: TelegramMessage
+}
+
+const member = z.object({ status: z.string(), user: userSchema, custom_title: z.string().optional() })
+const resultSchema = z.object({ messageId: z.string() })
+const textSchema = z.string().min(1).max(4096)
+
+export class TelegramBotImpl implements TelegramBot {
+  readonly platform = platform
+  readonly capabilities = telegramCapabilities
+  readonly selfId: string
+  readonly username: string
+  readonly nickname: string
+  readonly sentMessageIds = new LruSet<string>(8192)
+  readonly #host: AdapterHost
+  readonly #client: TelegramClient
+  readonly #keyboards = new Map<string, ReturnType<typeof keyboard>['entries']>()
+  #status: Bot['status'] = 'connecting'
+
+  constructor(self: TelegramSelf, host: AdapterHost, client: TelegramClient) {
+    this.selfId = String(self.id)
+    this.username = self.username
+    this.nickname = nameOf(self)
+    this.#host = host
+    this.#client = client
+  }
+
+  get status() {
+    return this.#status
+  }
+
+  setStatus(status: 'online' | 'offline'): void {
+    if (this.#status === status) return
+    this.#status = status
+    const event = {
+      id: randomUUID(),
+      kind: 'internal' as const,
+      platform,
+      selfId: this.selfId,
+      time: Date.now(),
+      raw: undefined,
+      bot: this,
+    }
+    this.#host.emit(
+      status === 'online'
+        ? { ...event, name: 'bot.online', status }
+        : { ...event, name: 'bot.offline', status },
+    )
+  }
+
+  #assertOnline() {
+    if (this.#status !== 'online') throw new NotConnectedError('Telegram 未上线')
+  }
+
+  async getSelf() {
+    return { userId: this.selfId, nickname: this.nickname, username: this.username }
+  }
+
+  async getGroupMember(groupId: string, userId: string): Promise<GroupMemberInfo> {
+    this.#assertOnline()
+    const info = member.parse(
+      await this.#client.call('getChatMember', {
+        chat_id: groupId,
+        user_id: z.int().positive().parse(Number(userId)),
+      }),
+    )
+    return {
+      groupId,
+      userId: String(info.user.id),
+      nickname: nameOf(info.user),
+      card: info.custom_title,
+      role: info.status === 'creator' ? 'owner' : info.status === 'administrator' ? 'admin' : 'member',
+    }
+  }
+
+  async call(action: string, params?: Record<string, unknown>) {
+    this.#assertOnline()
+    if (/^(getupdates|setwebhook|deletewebhook|logout|close)$/i.test(action))
+      throw new UnsupportedError(platform, action)
+    return this.#client.call(action, params)
+  }
+
+  async deleteMessage(messageId: string) {
+    this.#assertOnline()
+    await this.#client.call('deleteMessage', parseMessageKey(messageId))
+    this.#keyboards.delete(messageId)
+    this.sentMessageIds.delete(messageId)
+  }
+
+  sendPrivate(id: string, content: Sendable) {
+    return this.#send({ type: 'private', id }, content)
+  }
+  sendGroup(id: string, content: Sendable) {
+    return this.#send({ type: 'group', id }, content)
+  }
+  sendThread(target: ThreadTarget, content: Sendable) {
+    return this.#send(target, content)
+  }
+
+  #send(target: MessageTarget, content: Sendable): Promise<SendResult> {
+    const attempt = new DeliveryAttempt(this, target)
+    return attempt.run(async () => {
+      this.#assertOnline()
+      const prepared = await this.#host.prepareOutgoing({
+        bot: this,
+        target,
+        message: normalizeSendable(content),
+      })
+      if (!Array.isArray(prepared)) return prepared.sent
+      let sent: SendResult | undefined
+      for (const part of outgoing(prepared, target)) {
+        const { method, body } = part.media
+          ? await mediaRequest(part.media, part.params, this.#client.signal)
+          : { method: 'sendMessage', body: { ...part.params, text: part.text, entities: part.entities } }
+        this.#assertOnline()
+        const response = await attempt.request(
+          async () => sentMessage.parse(await this.#client.call(method, body)),
+          classifySend,
+        )
+        const id = messageKey(target.id, response.message_id)
+        sent = attempt.confirm({ messageId: id, thread: target.thread })
+        this.#record(target, part.message, id)
+      }
+      if (!sent) throw new Error('没有可发送的 Telegram 消息内容')
+      return sent
+    })
+  }
+
+  #record(target: MessageTarget, message: Message, messageId: string) {
+    this.sentMessageIds.add(messageId)
+    const context = dispatchContext.getStore()
+    this.#host.emit({
+      id: randomUUID(),
+      kind: 'internal',
+      name: 'bot.message.sent',
+      time: Date.now(),
+      raw: undefined,
+      bot: this,
+      platform,
+      selfId: this.selfId,
+      messageId,
+      messageType: target.type,
+      thread: target.thread,
+      ...(target.type === 'group' ? { groupId: target.id } : { userId: target.id }),
+      ...(context?.active.value && { eventId: context.eventId }),
+      message,
+    })
+  }
+
+  async #write(
+    target: MessageTarget,
+    text: string,
+    existing?: string,
+    markup?: ReturnType<typeof keyboard>['reply_markup'],
+    signal?: AbortSignal,
+  ): Promise<SendResult> {
+    this.#assertOnline()
+    const attempt = new DeliveryAttempt(this, target)
+    const method = existing ? 'telegram.editText' : 'telegram.sendText'
+    const address = existing ? parseMessageKey(existing) : destination(target)
+    if (address.chat_id !== target.id) throw new Error('Telegram 更新目标与原会话不匹配')
+    const value = await this.#host.invokeApi({ bot: this, method, args: [text] }, async ([value]) => {
+      const body = { ...address, text: textSchema.parse(value), reply_markup: markup }
+      return attempt.request(async () => {
+        try {
+          const sent = sentMessage.parse(
+            await this.#client.call(existing ? 'editMessageText' : 'sendMessage', body, signal),
+          )
+          return { messageId: messageKey(target.id, sent.message_id) }
+        } catch (error) {
+          if (existing && error instanceof TelegramApiError && error.unchanged) return { messageId: existing }
+          throw error
+        }
+      }, classifySend)
+    })
+    const result = resultSchema.parse(value)
+    this.sentMessageIds.add(result.messageId)
+    return { ...result, thread: target.thread }
+  }
+
+  progressProvider(): ProgressProvider {
+    return {
+      host: this.#host,
+      signal: this.#client.signal,
+      open: async ({ target }, options) => {
+        let sent: SendResult | undefined
+        let last: string | undefined
+        const write = async (text: string) => {
+          if (sent && last === text) return sent
+          sent = await this.#write(target, text, sent?.messageId, undefined, options.signal)
+          last = text
+          return sent
+        }
+        return {
+          mode: 'edit',
+          minInterval: 1000,
+          maxFrameBytes: 4096,
+          update: write,
+          finish: async (text) => {
+            const result = await write(text)
+            this.#record(target, [seg.text(text)], result.messageId)
+            return result
+          },
+          cancel: async () => {
+            if (sent && !this.#client.signal.aborted) await this.deleteMessage(sent.messageId)
+          },
+        }
+      },
+    }
+  }
+
+  interactionProvider(): InteractionProvider {
+    const render = async (session: Session, card: InteractionCard, existing?: string) => {
+      const { text, entries, reply_markup } = keyboard(card)
+      if (card.closed && existing) this.#keyboards.delete(existing)
+      const result = existing
+        ? await this.#write(session.target, text, existing, reply_markup)
+        : await session.send({ type: 'telegram:keyboard', data: { text, reply_markup } })
+      if (card.closed) this.#keyboards.delete(result.messageId)
+      else this.#keyboards.set(result.messageId, entries)
+      return result
+    }
+    return {
+      canPresent,
+      present: (session, card) => render(session, card),
+      update: (session, id, card) => render(session, card, id),
+      close: async (_session, id) => {
+        this.#keyboards.delete(id)
+        if (this.#client.signal.aborted) return
+        await this.#host.invokeApi(
+          { bot: this, method: 'telegram.closeKeyboard', args: [id] },
+          async ([value]) => {
+            return this.#client.call('editMessageReplyMarkup', {
+              ...parseMessageKey(z.string().parse(value)),
+              reply_markup: { inline_keyboard: [] },
+            })
+          },
+        )
+      },
+    }
+  }
+
+  async callback(query: TelegramCallback) {
+    const message = query.message
+    let handled = false
+    if (message && query.data) {
+      const id = String(message.chat.id)
+      const messageId = messageKey(id, message.message_id)
+      const action = this.#keyboards.get(messageId)?.get(query.data)
+      if (action) {
+        const account = { platform, selfId: this.selfId }
+        handled =
+          this.#host.interaction?.({
+            ...action,
+            messageId,
+            eventId: query.id,
+            actor: { ...account, userId: String(query.from.id) },
+            target: {
+              ...account,
+              type: message.chat.type === 'private' ? 'private' : 'group',
+              id,
+              thread: threadOf(message),
+            },
+          }) === 'handled'
+      }
+    }
+    await this.#client.call('answerCallbackQuery', {
+      callback_query_id: query.id,
+      ...(!handled && { text: '此交互已结束' }),
+    })
+  }
+
+  mediaReader(): MediaSourceReader {
+    const open: NonNullable<MediaSourceReader['open']> = async ({ segment }, { signal, maxBytes }) => {
+      const stream = await this.#host.invokeApi(
+        { bot: this, method: 'telegram.downloadMedia', args: [segment.data.file] },
+        async ([value]) => this.#client.openFile(z.string().min(1).parse(value), signal, maxBytes),
+      )
+      if (!isStream(stream)) throw new TypeError('无效的 Telegram 媒体流')
+      return stream
+    }
+    return {
+      open,
+      read: async (source, options) => {
+        const stream = await open(source, options)
+        const chunks = []
+        try {
+          for await (const bytes of stream.chunks) chunks.push(bytes)
+          return Buffer.concat(chunks)
+        } finally {
+          await stream.close()
+        }
+      },
+    }
+  }
+
+  async getMessage(): Promise<never> {
+    throw new UnsupportedError(platform, 'getMessage')
+  }
+  async sendForward(): Promise<never> {
+    throw new UnsupportedError(platform, 'sendForward')
+  }
+  async getForward(): Promise<never> {
+    throw new UnsupportedError(platform, 'getForward')
+  }
+  async getGroupList(): Promise<never> {
+    throw new UnsupportedError(platform, 'getGroupList')
+  }
+  async getGroupMembers(): Promise<never> {
+    throw new UnsupportedError(platform, 'getGroupMembers')
+  }
+  async muteMember(): Promise<never> {
+    throw new UnsupportedError(platform, 'muteMember')
+  }
+  async kickMember(): Promise<never> {
+    throw new UnsupportedError(platform, 'kickMember')
+  }
+  async setMemberCard(): Promise<never> {
+    throw new UnsupportedError(platform, 'setMemberCard')
+  }
+  async getFriendList(): Promise<never> {
+    throw new UnsupportedError(platform, 'getFriendList')
+  }
+}
+
+function isStream(value: unknown): value is MediaSourceStream {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'close' in value &&
+    typeof value.close === 'function' &&
+    'chunks' in value &&
+    typeof value.chunks === 'object' &&
+    value.chunks !== null &&
+    Symbol.asyncIterator in value.chunks
+  )
+}
+
+export function isTelegramBot(bot: Bot): bot is TelegramBot {
+  return bot instanceof TelegramBotImpl
+}
+export function isTelegramSession(session: Session): session is TelegramSession {
+  return isTelegramBot(session.bot)
+}
