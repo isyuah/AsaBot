@@ -90,26 +90,35 @@ export async function remoteMediaStream(
   signal: AbortSignal,
   limit: number,
 ): Promise<MediaSourceStream> {
-  const dispatcher = remoteDispatcher(url)
+  return downloadStream(url, signal, limit, remoteDispatcher(url))
+}
+
+/** 平台固定来源直接下载，公网来源由 remoteMediaStream 提供并移交受限的 dispatcher。 */
+export async function downloadStream(
+  url: URL,
+  signal: AbortSignal,
+  limit: number,
+  dispatcher?: Agent,
+): Promise<MediaSourceStream> {
   let response: Response
   try {
     const init = { signal, redirect: 'error' as const, dispatcher }
     response = await fetch(url, init)
   } catch (error) {
-    await dispatcher.destroy()
+    await dispatcher?.destroy()
     throw error
   }
   if (!response.ok) {
     try {
       await response.body?.cancel()
     } finally {
-      await dispatcher.destroy()
+      await dispatcher?.destroy()
     }
     throw new Error(`媒体 HTTP ${response.status}`)
   }
   const body = response.body
   if (!body) {
-    await dispatcher.destroy()
+    await dispatcher?.destroy()
     throw new Error('媒体响应没有内容流')
   }
   const reader = body.getReader()
@@ -121,7 +130,7 @@ export async function remoteMediaStream(
       await reader.cancel()
     } finally {
       reader.releaseLock()
-      await dispatcher.destroy()
+      await dispatcher?.destroy()
     }
     throw new Error('响应超过大小限制')
   }
@@ -135,7 +144,7 @@ export async function remoteMediaStream(
       if (!done) await reader.cancel(signal.reason)
     } finally {
       reader.releaseLock()
-      await dispatcher.destroy()
+      await dispatcher?.destroy()
     }
   }
   const chunks = (async function* (): AsyncGenerator<Uint8Array> {

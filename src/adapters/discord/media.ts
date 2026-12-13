@@ -1,10 +1,28 @@
 import { randomUUID } from 'node:crypto'
 import { MediaError, type MediaSegment, type MediaSourceReader } from '../../core/message/media.ts'
-import { base64Media, localMedia, mediaName, remoteMedia, remoteMediaStream } from '../media-source.ts'
+import {
+  base64Media,
+  download,
+  downloadStream,
+  localMedia,
+  mediaName,
+  remoteMedia,
+  remoteMediaStream,
+} from '../media-source.ts'
 import type { DiscordAttachment } from './transport.ts'
 
 const prefix = 'discord-attachment:'
 const defaultNames = { image: 'image.png', video: 'video.mp4', audio: 'audio.mp3', file: 'file.bin' }
+
+// Only platform-issued handles can use the default network route to Discord's CDN.
+function isDiscordCdn(url: URL): boolean {
+  return url.protocol === 'https:' && url.host === 'cdn.discordapp.com' && !url.username && !url.password
+}
+
+function readAttachment(url: URL, signal: AbortSignal, limit: number) {
+  const read = isDiscordCdn(url) ? download : remoteMedia
+  return read(url, signal, limit)
+}
 
 export class DiscordMedia implements MediaSourceReader {
   readonly #files = new Map<string, { url: URL; expiresAt: number; name: string }>()
@@ -58,9 +76,12 @@ export class DiscordMedia implements MediaSourceReader {
   }
 
   readonly read: MediaSourceReader['read'] = (source, options) =>
-    this.#download(source.segment.data.file, options, remoteMedia)
+    this.#download(source.segment.data.file, options, readAttachment)
   readonly open: NonNullable<MediaSourceReader['open']> = (source, options) =>
-    this.#download(source.segment.data.file, options, remoteMediaStream)
+    this.#download(source.segment.data.file, options, (url, signal, limit) => {
+      const open = isDiscordCdn(url) ? downloadStream : remoteMediaStream
+      return open(url, signal, limit)
+    })
 
   async upload(segment: MediaSegment) {
     const source = segment.data.file
@@ -70,12 +91,15 @@ export class DiscordMedia implements MediaSourceReader {
     let attachment: Buffer
     if (source.startsWith('base64://')) {
       attachment = base64Media(source.slice(9), this.#limit)
+    } else if (source.startsWith(prefix)) {
+      const handle = this.#resolve(source)
+      name ??= handle.name
+      attachment = await readAttachment(handle.url, signal, this.#limit)
     } else {
-      const handle = source.startsWith(prefix) ? this.#resolve(source) : undefined
-      const url = handle?.url ?? new URL(source)
-      name ??= handle?.name ?? mediaName(decodeURIComponent(url.pathname))
+      const url = new URL(source)
+      name ??= mediaName(decodeURIComponent(url.pathname))
       attachment =
-        url.protocol === 'file:' && !handle
+        url.protocol === 'file:'
           ? await localMedia(url, signal, this.#limit)
           : await remoteMedia(url, signal, this.#limit)
     }

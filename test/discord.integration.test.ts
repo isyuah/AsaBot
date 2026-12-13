@@ -334,6 +334,40 @@ describe('Discord', () => {
     )
   })
 
+  it('reads, streams and forwards CDN handles when only the default network route reaches Discord', async () => {
+    const { gateway, app, bot } = await fixture()
+    const url = `https://cdn.discordapp.com/attachments/333/500/test.txt?hm=${randomUUID()}`
+    const bytes = Buffer.from('attachment')
+    vi.stubGlobal('fetch', async (input: URL, init: RequestInit & { dispatcher?: unknown }) => {
+      if (init.dispatcher || input.href !== url || init.redirect !== 'error')
+        throw new TypeError('fetch failed')
+      return new Response(bytes)
+    })
+    const result = Promise.withResolvers<void>()
+    app.events.on('message', async (session) => {
+      try {
+        const [ref] = await session.media.list()
+        if (!ref) throw new Error('Missing attachment')
+        expect((await session.media.read(ref)).data).toEqual(bytes)
+        const stream = await session.media.open(ref)
+        const chunks: Uint8Array[] = []
+        for await (const chunk of stream.chunks) chunks.push(chunk)
+        expect(Buffer.concat(chunks)).toEqual(bytes)
+        await session.send(session.message)
+        result.resolve()
+      } catch (err) {
+        result.reject(err)
+      }
+    })
+    gateway.events.message(message('', { attachments: [{ name: 'test.txt', size: bytes.length, url }] }))
+    await result.promise
+    expect(gateway.send).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ files: [{ name: 'test.txt', attachment: bytes }] }),
+    )
+    await expect(bot.sendGroup('333', seg.file(url))).rejects.toThrow()
+  })
+
   it('preserves confirmations on partial sends and redacts SDK diagnostics', async () => {
     const { bot, gateway, config, logs, app } = await fixture()
     app.plugins.setBotEnabled('long-message', bot, false)
