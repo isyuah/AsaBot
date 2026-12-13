@@ -39,11 +39,16 @@ export class BusinessEventBus {
   private readonly app: App
   private readonly shutdown: AbortSignal
   private readonly subscriptions = new Map<string, Set<Subscription>>()
-  private readonly chain = new AsyncLocalStorage<Chain>()
+  private readonly chain = new AsyncLocalStorage<Chain | undefined>()
 
   constructor(app: App, shutdown: AbortSignal) {
     this.app = app
     this.shutdown = shutdown
+  }
+
+  /** Scheduled work starts a fresh event tree even when queued inside a listener. */
+  runDetached<T>(work: () => T): T {
+    return this.chain.run(undefined, () => dispatchContext.run(undefined, work))
   }
 
   bind(owner: string, lifetime: AbortSignal): BusinessEvents {

@@ -479,7 +479,42 @@ export type TaskState =
   | 'succeeded'
   | 'failed'
   | 'cancelled'
+export type PlanAction = 'pause' | 'resume' | 'skipNext' | 'runNow' | 'removePlan'
+export interface TaskPlan {
+  id: string
+  plugin: string
+  name: string
+  key: string
+  version: number
+  revision: number
+  schedule: { cron: string; timezone: string } | { every: number; anchor: number }
+  state: 'active' | 'paused' | 'completed'
+  nextAt?: number
+  lastResult?: { taskId: string; state: TaskState; time: number }
+  blockedReason?: string
+  overlap: 'skip' | 'queueLatest' | 'parallel'
+  maxConcurrent: number
+  misfire: { mode: 'skip' | 'latest' | 'catchUp'; limit: number; maxAge?: number }
+  target?: Target
+  startAt?: number
+  endAt?: number
+  tolerance: number
+}
+export interface TaskPlanDetail extends TaskPlan {
+  preview: number[]
+  skips: { from: number; through: number; reason: string }[]
+}
 export interface TaskRecord {
+  occurrence?: {
+    planId: string
+    planKey: string
+    revision: number
+    trigger: 'automatic' | 'manual'
+    scheduledAt: number
+    occurrenceId: string
+    from?: number
+    through?: number
+  }
   id: string
   plugin: string
   name: string

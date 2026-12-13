@@ -7,6 +7,7 @@ import {
   ErrorState,
   Input,
   PageHeader,
+  Segmented,
   Select,
   Sheet,
   Skeleton,
@@ -19,6 +20,7 @@ import { toast } from 'sonner'
 import { api } from '../lib/api.ts'
 import { navigate, useLocation, usePath } from '../lib/router.tsx'
 import type { TaskState } from '../lib/types.ts'
+import { TaskPlansView } from './task-plans.tsx'
 
 const states: Record<TaskState, { label: string; tone: Tone }> = {
   pending: { label: '待执行', tone: 'neutral' },
@@ -42,9 +44,46 @@ const time = (value?: number) =>
 const pathFor = (id: string) => `/tasks/${encodeURIComponent(id)}${window.location.search}`
 
 export function TasksPage() {
-  const path = usePath()
   const location = useLocation()
+  const search = new URLSearchParams(location.split('?')[1])
+  const planView = search.get('view') === 'plans'
+  const path = usePath()
   const selected = path.startsWith('/tasks/') ? decodeURIComponent(path.slice(7)) : null
+  return (
+    <>
+      <PageHeader title="任务中心" />
+      <Segmented
+        className="mb-4"
+        value={planView ? 'plans' : 'tasks'}
+        onChange={(value) => {
+          search.delete('plan')
+          if (value === 'plans') search.set('view', 'plans')
+          else search.delete('view')
+          navigate(`/tasks${search.size ? `?${search}` : ''}`)
+        }}
+        options={[
+          { value: 'tasks', label: '执行记录' },
+          { value: 'plans', label: '周期计划' },
+        ]}
+      />
+      {planView ? (
+        <TaskPlansView
+          plugin={search.get('plugin')}
+          planId={search.get('plan')}
+          showDetail={!selected}
+          openTask={(id) => navigate(pathFor(id))}
+          states={states}
+        />
+      ) : (
+        <TaskList />
+      )}
+      <TaskSheet id={selected} />
+    </>
+  )
+}
+
+function TaskList() {
+  const location = useLocation()
   const [q, setQ] = useState('')
   const plugin = new URLSearchParams(location.split('?')[1]).get('plugin') ?? 'all'
   const [state, setState] = useState('all')
@@ -67,16 +106,6 @@ export function TasksPage() {
   const total = tasks.data?.total ?? 0
   return (
     <>
-      <PageHeader
-        title="任务中心"
-        description="查看插件的一次性任务、执行历史与重试状态。"
-        actions={
-          <Button variant="secondary" loading={tasks.isFetching} onClick={() => void tasks.refetch()}>
-            <RefreshCw className="size-3.5" />
-            刷新
-          </Button>
-        }
-      />
       <div className="mb-4 flex flex-wrap gap-3">
         <Input
           aria-label="搜索任务"
@@ -113,6 +142,15 @@ export function TasksPage() {
             ...(plugins.data ?? []).map((p) => ({ value: p.name, label: p.name })),
           ]}
         />
+        <Button
+          className="ml-auto"
+          variant="secondary"
+          loading={tasks.isFetching}
+          onClick={() => void tasks.refetch()}
+        >
+          <RefreshCw className="size-3.5" />
+          刷新
+        </Button>
       </div>
       {tasks.error ? (
         <Card>
@@ -152,7 +190,11 @@ export function TasksPage() {
                       >
                         {task.name} · {task.key}
                       </button>
-                      <div className="mt-1 truncate text-xs text-fg-3">{task.plugin}</div>
+                      <div className="mt-1 truncate text-xs text-fg-3">
+                        {task.plugin}
+                        {task.occurrence &&
+                          (task.occurrence.trigger === 'manual' ? ' · 手动触发' : ' · 周期触发')}
+                      </div>
                     </td>
                     <td className="px-5 py-3">
                       <Badge tone={states[task.state].tone}>{states[task.state].label}</Badge>
@@ -197,7 +239,6 @@ export function TasksPage() {
           </Button>
         </div>
       </div>
-      <TaskSheet id={selected} />
     </>
   )
 }
@@ -303,6 +344,17 @@ function TaskSheet({ id }: { id: string | null }) {
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-3 text-[13px]">
               {[
                 ['任务 ID', item.id],
+                ...(item.occurrence
+                  ? [
+                      ['来源', item.occurrence.trigger === 'manual' ? '计划手动触发' : '计划自动触发'],
+                      ['计划 ID', item.occurrence.planId],
+                      ['计划修订', String(item.occurrence.revision)],
+                      ['触发时刻', time(item.occurrence.scheduledAt)],
+                      ...(item.occurrence.from !== undefined
+                        ? [['合并区间', `${time(item.occurrence.from)} 至 ${time(item.occurrence.through)}`]]
+                        : []),
+                    ]
+                  : []),
                 ['逻辑键', item.key],
                 ['创建时间', time(item.createdAt)],
                 ['原定执行', time(item.runAt)],

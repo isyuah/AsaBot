@@ -307,6 +307,10 @@ ctx.command('订阅活动').permission('bot.admin').action(({ session }) => {
 
 扩展 `test/batch2-tasks.integration.test.ts`、`test/tasks-reliability.test.ts` 和 `test/tasks-panel.test.ts`，新增可注入时间的计划计算测试和重启集成测试。故障注入分别覆盖生成、执行、持久化和清理，确保写入失败时只重试持久化操作。
 
+### 已落地契约
+
+`TaskHandle.repeat` 接收 `RepeatOptions`，`getPlan` 按键返回计划。管理版本 `version` 用于处理并发操作，定义修订 `revision` 绑定执行实例。待合并时刻存放在带 `queued_latest` 标识的执行队列中，可直接查看被替换实例。历史清理独立于计划和 24 小时的请求去重。时钟、重启、并发、事务回滚和面板管理测试见 `test/recurring-tasks.integration.test.ts`。
+
 ## 合入验证与文档交付
 
 ### 五项联合验收

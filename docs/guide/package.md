@@ -143,6 +143,8 @@ try {
 
 ## 测试
 
+周期任务测试可用 `createTestApp` 注册处理器，再通过 `getPlan` 和 `app.tasks.query({ planId })` 检查持久记录。跨重启场景使用同一个临时数据目录重新创建 App。完整的引用海报、报名交互、事件发布与提醒恢复示例见 [报名集成测试](../../test/signup-flow.integration.test.ts)。
+
 用 vitest 加虚拟适配器，不连接网络：
 
 ```ts

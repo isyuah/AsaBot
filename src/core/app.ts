@@ -158,8 +158,20 @@ export class App implements AdapterHost {
         selfId: input.bot.selfId,
         ...(input.target.type === 'group' ? { groupId: input.target.id } : {}),
       })
-    this.tasks = new TaskService(this.storage, config, logger)
     this.businessEvents = new BusinessEventBus(this, this.shutdown.signal)
+    this.tasks = new TaskService(
+      this.storage,
+      config,
+      logger,
+      (plugin, target) =>
+        !target ||
+        this.plugins.isEnabledFor(plugin, {
+          platform: target.platform,
+          selfId: target.selfId,
+          ...(target.type === 'group' ? { groupId: target.id } : {}),
+        }),
+      (work) => this.businessEvents.runDetached(work),
+    )
     this.plugins = new PluginManager(this, options.configPath, options.packages)
     this.dispatcher.interactions.setPluginSignalResolver((owner) => this.plugins.lifecycleSignal(owner))
     this.dispatcher.interactions.setEnabledFilter((owner, target) => {
@@ -429,7 +441,7 @@ export class App implements AdapterHost {
     this.storage.open()
     this.policies.load()
     try {
-      this.tasks.start()
+      this.tasks.recover()
       await this.plugins.start()
       this.policies.captureExistingDefaults(this.plugins.list().map(({ name }) => name))
     } catch (error) {
@@ -450,6 +462,7 @@ export class App implements AdapterHost {
     try {
       await this.startServerIfNeeded()
       await this.plugins.watch()
+      this.tasks.start()
     } catch (error) {
       await this.stop()
       throw error

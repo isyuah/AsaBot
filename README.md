@@ -476,6 +476,10 @@ ctx.interceptApi(async (call, next) => {
 
 ### 存储与定时任务
 
+`ctx.task` 返回的句柄也支持周期计划。`job.repeat(payload, { key, target: session.target, schedule: { cron: '0 8 * * *', timezone: 'Asia/Shanghai' } })` 返回计划 ID。固定间隔使用 `{ every: '2h', anchor: Date.now() }`。同一插件、任务名和逻辑键重复登记同一份定义会保留原进度。`startAt` 包含起点，`endAt` 排除终点。
+
+`getPlan(key)`、`listPlans(query)` 和 `preview(options, count)` 可查询计划和预览时刻。`pause(key)` 暂停生成，`resume(key)` 从当前时间恢复，`skipNext(key)` 跳过下一次。`runNow(key, requestId)` 创建独立手动实例，同一请求 ID 去重 24 小时。`removePlan(key)` 取消排队中的实例并移除计划。控制台「任务中心 → 周期计划」可查看执行记录和跳过原因。
+
 `ctx.store.set('key', value, { ttl: '1h' })` 保存可 JSON 序列化的值，`ctx.store.get<T>('key')` 读取，另有 `delete(key)` 和 `keys(prefix?)`。每个插件有独立命名空间。
 
 需要 SQL 时，在 `setup` 中按顺序追加迁移步骤，并使用参数化查询。下例属于名为 `scores` 的插件：

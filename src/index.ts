@@ -219,6 +219,15 @@ export type {
 export { definePlugin, type PluginDefinition } from './core/plugin/definition.ts'
 export { PluginManager } from './core/plugin/manager.ts'
 export type {
+  MisfirePolicy,
+  PlanRule,
+  PlanTick,
+  RepeatOptions,
+  SkippedRange,
+  TaskSchedule,
+} from './core/plugin/recurrence.ts'
+export type { PlanAction, PlanHandle, PlanQuery, TaskOccurrence, TaskPlan } from './core/plugin/task-plans.ts'
+export type {
   TaskAttempt,
   TaskHandle,
   TaskHandler,

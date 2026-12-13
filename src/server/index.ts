@@ -509,6 +509,70 @@ export class HttpServer implements ServerService {
     panel.get('/settings', async (c) => c.json(await this.settings.get()))
     panel.put('/settings', async (c) => c.json(await this.settings.update(await body(c, settingsInput))))
     panel.get('/overview', (c) => c.json(overview(this.app)))
+    const plans = this.app.tasks.plans
+    const requirePlan = (id: string) => {
+      const plan = plans.get(id)
+      if (!plan) throw new HttpError(404, 'NOT_FOUND', '周期计划不存在')
+      return plan
+    }
+    const pagination = {
+      offset: z.coerce.number().int().nonnegative().default(0),
+      limit: z.coerce.number().int().min(1).max(100).default(25),
+    }
+    panel.get('/task-plans', (c) => {
+      const query = z
+        .object({
+          ...pagination,
+          plugin: z.string().max(200).optional(),
+          name: z.string().max(200).optional(),
+          state: z.enum(['active', 'paused', 'completed']).optional(),
+        })
+        .strict()
+        .safeParse(c.req.query())
+      if (!query.success) throw new HttpError(400, 'BAD_REQUEST', '无效的计划筛选条件')
+      return c.json(redactValue(plans.query(query.data), this.app.config))
+    })
+    panel.get('/task-plans/:id', (c) => {
+      const plan = requirePlan(c.req.param('id'))
+      return c.json(
+        redactValue({ ...plan, skips: plans.skips(plan.id), preview: plans.preview(plan) }, this.app.config),
+      )
+    })
+    panel.get('/task-plans/:id/preview', (c) => {
+      const count = z.coerce.number().int().min(1).max(100).default(5).safeParse(c.req.query('count'))
+      if (!count.success) throw new HttpError(400, 'BAD_REQUEST', '无法预览指定次数')
+      return c.json(plans.preview(requirePlan(c.req.param('id')), count.data))
+    })
+    panel.get('/task-plans/:id/instances', (c) => {
+      const input = z.object(pagination).strict().safeParse(c.req.query())
+      if (!input.success) throw new HttpError(400, 'BAD_REQUEST', '分页参数无效')
+      return c.json(
+        redactValue(this.app.tasks.query({ ...input.data, planId: c.req.param('id') }), this.app.config),
+      )
+    })
+    panel.post('/task-plans/:id/:operation', async (c) => {
+      const action = z
+        .enum(['pause', 'resume', 'skipNext', 'runNow', 'removePlan'])
+        .safeParse(c.req.param('operation'))
+      if (!action.success) throw new HttpError(400, 'BAD_REQUEST', '无效的计划操作')
+      const input = await body(
+        c,
+        z
+          .object({
+            version: z.number().int().positive(),
+            requestId: z.string().trim().min(1).max(200).optional(),
+          })
+          .strict(),
+      )
+      const plan = requirePlan(c.req.param('id'))
+      try {
+        return c.json(plans.action(plan.id, action.data, input.version, input.requestId))
+      } catch (error) {
+        if (error instanceof TaskConflictError)
+          return c.json({ error: { code: 'CONFLICT', message: error.message }, version: plan.version }, 409)
+        throw error
+      }
+    })
     const requireTask = (id: string) => {
       const task = this.app.tasks.get(id)
       if (!task) throw new HttpError(404, 'NOT_FOUND', '任务不存在或历史已清理')
@@ -520,6 +584,7 @@ export class HttpServer implements ServerService {
           plugin: z.string().max(200).optional(),
           name: z.string().max(200).optional(),
           state: z.enum(taskStates).optional(),
+          planId: z.string().max(200).optional(),
           q: z.string().max(200).optional(),
           offset: z.coerce.number().int().nonnegative().default(0),
           limit: z.coerce.number().int().min(1).max(100).default(25),

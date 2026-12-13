@@ -244,6 +244,26 @@ ctx.events.on(completed, async (event, signal) => {
 
 ### 定时与持久任务
 
+周期提醒在 `setup` 注册处理器，再按业务记录登记计划。持久化完整目标让重启后的提醒仍回到原账号和话题。
+
+```ts
+const reminders = ctx.task<string>('weekly', async (text, run) => {
+  run.signal.throwIfAborted()
+  const target = run.occurrence?.target
+  if (target) await ctx.send(target, text)
+})
+ctx.command('订阅提醒').permission('bot.admin').action(({ session }) => {
+  reminders.repeat('读书会即将开始', {
+    key: session.channelKey, target: session.target,
+    schedule: { cron: '0 8 * * 6', timezone: 'Asia/Shanghai' },
+    misfire: { mode: 'latest', maxAge: '2h' }, overlap: 'skip',
+  })
+  return '已订阅每周六的提醒'
+})
+```
+
+`misfire` 支持 `skip`、`latest` 和 `{ mode: 'catchUp', limit: 3 }`。`overlap` 默认 `skip`，可选 `queueLatest` 或 `parallel` 搭配 `maxConcurrent`。`run.occurrence` 包含计划、修订号、触发方式、计划时刻、目标和稳定的 `occurrenceId`。外部投递按实例 ID 和业务 ID 去重，回执未知时从任务中心核对已确认消息再重试。
+
 ```ts
 ctx.cron('0 9 * * *', async (signal) => {
   signal.throwIfAborted()

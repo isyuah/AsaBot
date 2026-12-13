@@ -1462,6 +1462,8 @@ type HttpInit = RequestInit & { timeout?: Duration; proxy?: boolean | string; ma
 
 ## 已知限制
 
+- 周期任务使用单进程调度和 SQLite 事务。执行提供至少一次语义，业务副作用需要按实例 ID 去重。投递结果未知或仅部分送达时由管理员核对后重试。
+
 - 业务事件在单个 App 内投递，重启后由插件从持久业务记录对账。监听器超时与取消通过 `AbortSignal` 协作，执行外部副作用前应检查信号。
 
 - 交互实例、游标和选票驻留内存。插件重载与进程重启会使旧操作失效。平台不支持编辑时，原卡片可能仍可见，由核心拒绝过期操作。企微表单卡片限三个布尔或单选字段，其他字段走文字问答。
@@ -1517,6 +1519,12 @@ type HttpInit = RequestInit & { timeout?: Duration; proxy?: boolean | string; ma
 - OneBot 11 接受受限的 Base64 和公网 HTTP(S) 来源，平台文件标识经 `get_image` 解析；本地路径不作为入站下载来源。飞书按消息 ID、资源 key 及资源类型调用媒体下载端点。企业微信按消息句柄读取并解密，句柄有效期 5 分钟。微信 ClawBot 使用连接内媒体句柄，可读取原格式或将 SILK 语音转成 WAV。
 - `BotCapabilities.actions` 用 `media.read` 和 `media.wav` 声明能力。内置适配器通过 `SessionInit.mediaReader` 提供来源读取器，通过可选 `mediaMessageResolver` 提供可取消的引用消息解析。第三方驱动可按平台支持程度实现这两个入口。
 - `MediaError.code` 为 `UNSUPPORTED`、`INVALID_REF`、`EXPIRED`、`UNAVAILABLE`、`TOO_LARGE`、`TIMEOUT`、`DECODE_FAILED` 和 `DOWNLOAD_FAILED`。错误消息不包含来源 URL、令牌或加密密钥。取消沿用原 `AbortSignal.reason`，不包装成下载错误。
+
+## 持久化周期任务
+
+`TaskPlans` 依据插件、处理器和逻辑键维护唯一计划，定义修订号与管理版本分开。规则修改更新修订号，游标推进和管理操作更新版本。`PlanClock` 根据持久化 IANA 时区运行 Croner 11，固定间隔按 UTC 锚点算术定位。默认容差 30 秒，至少间隔 1 秒，单次补跑最多 1000 次。暂停期间跳过，恢复从当前时间往后计算。
+
+按已激活处理器的索引选择最近时刻，每批最多取 32 个到期计划。`BEGIN IMMEDIATE` 内生成独立实例或记录跳过区间并推进游标。自动触发以计划 ID 和时刻唯一，手动请求单独保存 24 小时。`queueLatest` 将待合并时刻记录为队列中的一个有标记实例，后到的时刻替换旧实例并留下取消原因。实例保留定义修订、目标、载荷和策略快照，完成记录仅回写相同修订。任务中心通过 `/api/panel/task-plans` 管理，过期版本返回 409。清理插件数据时一并清理计划及关联历史。
 
 ## 插件业务事件
 
