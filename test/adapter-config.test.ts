@@ -46,7 +46,19 @@ describe('adapter registration', () => {
         { platform: 'telegram', state: 'disabled', config: masked },
         { platform: 'discord', state: 'disabled', config: masked },
       ])
-      await settings.saveConnection({ ...discord, config: { ...masked, messageContent: true } })
+      const allowedUpdates = ['channel_post', 'edited_channel_post', 'callback_query']
+      await settings.saveConnection({ ...telegram, config: { ...masked, allowedUpdates } })
+      await expect(
+        settings.saveConnection({ ...telegram, config: { ...masked, allowedUpdates: ['channel_posts'] } }),
+      ).rejects.toThrow(SettingsValidationError)
+      await settings.saveConnection({
+        ...discord,
+        config: { ...masked, guildMembers: true, messageContent: false },
+      })
+      expect(await settings.connections()).toMatchObject([
+        { platform: 'telegram', config: { ...masked, allowedUpdates } },
+        { platform: 'discord', config: { ...masked, guildMembers: true, messageContent: false } },
+      ])
       await expect(settings.saveConnection({ ...discord, id: telegram.id, config: masked })).rejects.toThrow(
         SettingsValidationError,
       )
@@ -60,8 +72,8 @@ describe('adapter registration', () => {
         issues: [{ path: 'connections', message: expect.stringContaining('telegram:123456') }],
       })
       expect(app.config.connections).toMatchObject([
-        telegram,
-        { ...discord, config: { ...discord.config, messageContent: true } },
+        { ...telegram, config: { ...telegram.config, allowedUpdates } },
+        { ...discord, config: { ...discord.config, guildMembers: true, messageContent: false } },
       ])
     } finally {
       await app.stop()

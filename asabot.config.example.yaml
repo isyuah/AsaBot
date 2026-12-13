@@ -82,11 +82,16 @@ connections:
   #   adapter: telegram
   #   config:
   #     token: ${TELEGRAM_BOT_TOKEN}
+  #     # 默认订阅所有已支持的更新。仅监听频道与按钮时可指定以下列表。
+  #     # allowedUpdates: [channel_post, edited_channel_post, callback_query]
   # - id: discord-main
   #   name: Discord 主机器人
   #   adapter: discord
   #   config:
   #     token: ${DISCORD_BOT_TOKEN}
+  #     # 启用前先在 Developer Portal 的 Bot 页面打开对应的特权 Intent。
+  #     messageContent: false # 普通频道的正文与附件
+  #     guildMembers: false # 成员变更和成员列表
 
 pluginLoader:
   # 从这些目录加载插件入口文件

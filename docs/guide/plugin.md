@@ -129,6 +129,32 @@ ctx.on('notice.member.join', async (event, signal) => {
 
 常用事件：`notice.member.join/leave/mute/unmute/role`、`notice.message.recall`、`notice.poke`、`request.friend`、`request.group.join`、`request.group.invite`。请求事件可调用 `approve()` / `reject()`。平台专属通知用 `notice.<platform>.<type>`，原始数据在 `raw`。第二个参数是插件卸载时 abort 的 `AbortSignal`。
 
+监听平台通知时，从对应的适配器入口导入类型守卫，再按 `platformType` 收窄 `raw`。下面的插件分别统计 Telegram 原生投票变更和 Discord 批量删除中的条目数。
+
+```ts
+import { definePlugin } from '@asabot/core'
+import { isDiscordNotice } from '@asabot/core/discord'
+import { isTelegramNotice } from '@asabot/core/telegram'
+
+export default definePlugin({
+  name: 'notice-example',
+  setup(ctx) {
+    ctx.on('notice.telegram.poll_answer', (event) => {
+      if (isTelegramNotice(event) && event.platformType === 'poll_answer') {
+        ctx.logger.info({ selected: event.raw.option_ids.length }, '用户更新了投票选择')
+      }
+    })
+    ctx.on('notice.discord.message.bulkDeleted', (event) => {
+      if (isDiscordNotice(event) && event.platformType === 'MESSAGE_DELETE_BULK') {
+        ctx.logger.info({ count: event.raw.ids.length }, '频道批量删除消息')
+      }
+    })
+  },
+})
+```
+
+Telegram 的 `poll_answer` 来自机器人发送的非匿名原生投票，撤票时选项列表为空。`session.ui.poll()` 使用框架交互计票。Discord 的服务器成员事件携带 `guildId`，向频道发消息时需要单独指定频道目标。消息删除事件可能只有频道和消息 ID。[Telegram 接入](../TELEGRAM.md) · [Discord 接入](../DISCORD.md)
+
 ### 消息段与会话回复
 
 ```ts

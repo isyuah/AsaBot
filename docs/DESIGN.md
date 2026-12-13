@@ -1462,7 +1462,8 @@ type HttpInit = RequestInit & { timeout?: Duration; proxy?: boolean | string; ma
 
 ## Telegram 与 Discord
 
-- Telegram 的 `channel_post` 和普通消息共用游标与消息转换。频道按群聊目标路由，优先使用 `sender_chat` 标识发帖方，缺少发帖身份时使用频道本身。默认按机器人账号和已发送的复合消息键过滤自身回显，仅新帖触发分发。
+- Telegram 的 `channel_post` 和普通消息共用游标与消息转换。频道按群聊目标路由，优先使用 `sender_chat` 标识发帖方，缺少发帖身份时使用频道本身。默认按机器人账号和已发送的复合消息键过滤自身回显。`allowedUpdates` 的可选值、默认订阅清单与插件通知类型由同一份更新定义生成，长轮询显式发送订阅列表。
+- 消息编辑按平台通知分发，只有新消息进入命令和对话处理链。平台通知通过 `notice.telegram` 和 `notice.discord` 分层订阅，适配器入口导出类型守卫，插件按 `platformType` 收窄数据。Discord 按 Gateway 事件解析部分更新和批量删除，服务器级事件保留 `guildId`，频道级事件按频道或线程父频道应用群作用域。
 - 两种驱动各自使用一条出站连接，配置归属 `connections`，通过 `writeOnly` 标记 Bot Token。插件通过 `session.target` 保存平台、账号、聊天和话题，消息 ID 是适配器生成的不透明字符串。业务事件和周期任务使用完整目标，执行时仍受机器人作用域约束。
 - Telegram 使用 Bot API 长轮询。登录时核对 Token 中的账号和 `getMe` 返回的 ID，按连接及账号持久化更新游标。消息键包含聊天 ID，论坛话题使用平台话题 ID 和根消息键。引用附件来自同会话内嵌消息，读取时调用 `getFile`。进度更新编辑原消息，内联按钮通过短键关联交互版本和操作。详见 [Telegram 接入](TELEGRAM.md)。
 - Discord 在启用连接时加载 Gateway SDK，频道映射为群聊，线程保留父频道和线程 ID，私聊按用户寻址。附件使用连接内的临时句柄。斜杠命令先确认，再将第一次同目标回复绑定到该事件的响应，后续进度编辑已发送的消息。组件回调按操作者、会话和交互版本分发。详见 [Discord 接入](DISCORD.md)。
@@ -1471,7 +1472,8 @@ type HttpInit = RequestInit & { timeout?: Duration; proxy?: boolean | string; ma
 ## 已知限制
 
 - Telegram 的 `getUpdates` 和 Webhook 互斥，同一账号只运行一个轮询进程。机器人接收群消息受隐私模式限制，引用读取依赖入站消息携带的原文。轮询游标记录已接收并分发的更新，插件持久化和外部操作在各自的业务事务内完成。
-- Discord 默认关闭 Message Content，读取普通服务器频道正文需同时开启应用权限与连接配置。文字问答需要能接收后续消息，受限频道可使用私聊或在回复中提及机器人。平台交互令牌有时效，长期提醒应保存 `session.target` 主动发送。
+- Telegram 的成员变更和消息反应依赖管理员身份，入群请求还需要邀请用户权限。原生非匿名投票的个人答案只发给创建投票的机器人。[Bot API Update](https://core.telegram.org/bots/api#update)
+- Discord 默认关闭 Message Content 和 Server Members。读取普通服务器频道正文、订阅成员变更分别要求应用授权与对应连接开关。文字问答需要能接收后续消息，受限频道可使用私聊或在回复中提及机器人。平台交互令牌有时效，长期提醒应保存 `session.target` 主动发送。[Gateway Intents](https://docs.discord.com/developers/events/gateway#gateway-intents)
 
 - 周期任务使用单进程调度和 SQLite 事务。执行提供至少一次语义，业务副作用需要按实例 ID 去重。投递结果未知或仅部分送达时由管理员核对后重试。
 

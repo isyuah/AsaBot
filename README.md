@@ -15,8 +15,8 @@ AsaBot 是一个协议无关的 TypeScript 聊天机器人框架，支持 OneBot
 - 飞书企业自建应用：长连接、多账号、私聊、群聊与话题，支持原生媒体、卡片表单、历史、转发和常用群管理。配置与权限见 [飞书接入](docs/FEISHU.md)。
 - 企业微信智能机器人：API 长连接，无需公网回调，支持私聊、群内 @、主动推送、媒体、流式回复和模板卡片。见 [企业微信接入](docs/WECOM.md)。
 - 微信 ClawBot：扫码授权，无需 OpenClaw 或公网回调，支持私聊、媒体和语音接收。操作与能力见 [微信 ClawBot 接入](docs/WEIXIN-CLAWBOT.md)。
-- Telegram 通过 Bot API 长轮询接收私聊、群聊和论坛话题，支持附件、编辑回复和内联按钮。见 [Telegram 接入](docs/TELEGRAM.md)。
-- Discord 通过 Gateway 接收私聊、频道消息及交互，支持斜杠命令、附件、编辑回复和原生组件。见 [Discord 接入](docs/DISCORD.md)。
+- Telegram 通过 Bot API 长轮询接收私聊、群聊、论坛话题和频道帖，支持内联按钮、入群审批、成员管理、消息反应和原生投票更新。[Telegram 接入](docs/TELEGRAM.md)
+- Discord 通过 Gateway 接收私信、频道与线程消息，支持斜杠命令、原生组件、消息变更、反应、投票和服务器成员管理。[Discord 接入](docs/DISCORD.md)
 
 ## 快速开始
 
@@ -323,6 +323,8 @@ React 插件可使用 [`@asabot/panel-ui`](packages/panel-ui/README.md) 复用�
 | `notice.message.recall` | `messageId`、原作者 `userId`、`operatorId?`、`groupId?` |
 | `notice.poke` | 发起者 `userId`、`targetId`、`groupId?` |
 | `request.friend` / `request.group.join` / `request.group.invite` | `userId`、`groupId?`、`comment`，可调用 `approve(remark?)` 或 `reject(reason?)` |
+
+Telegram 默认订阅驱动支持的所有更新，`connections[].config.allowedUpdates` 可指定接收范围。Discord 将 `guildMembers` 和 `messageContent` 分开配置，均默认关闭。消息编辑走通知，编辑旧消息中的命令不会再次执行。平台字段可通过 `@asabot/core/telegram` 的 `isTelegramNotice` 和 `@asabot/core/discord` 的 `isDiscordNotice` 收窄。[插件事件](docs/guide/plugin.md)
 
 例如，在插件的 `setup` 中欢迎新成员：
 
