@@ -99,6 +99,12 @@ const permissions = [
 const resultSchema = z.object({ messageId: z.string() })
 const textSchema = z.string().min(1).max(4096)
 
+interface ActiveKeyboard {
+  entries: ReturnType<typeof keyboard>['entries']
+  thread: MessageTarget['thread']
+  messageId?: string
+}
+
 export class TelegramBotImpl implements TelegramBot {
   readonly platform = platform
   readonly capabilities = telegramCapabilities
@@ -108,7 +114,8 @@ export class TelegramBotImpl implements TelegramBot {
   readonly sentMessageIds = new LruSet<string>(8192)
   readonly #host: AdapterHost
   readonly #client: TelegramClient
-  readonly #keyboards = new Map<string, ReturnType<typeof keyboard>['entries']>()
+  readonly #keyboards = new Map<string, ActiveKeyboard>()
+  readonly #pendingButtons = new Map<string, ActiveKeyboard>()
   #status: Bot['status'] = 'connecting'
 
   constructor(self: TelegramSelf, host: AdapterHost, client: TelegramClient) {
@@ -308,12 +315,19 @@ export class TelegramBotImpl implements TelegramBot {
     const render = async (session: Session, card: InteractionCard, existing?: string) => {
       const { text, entries, reply_markup } = keyboard(card)
       if (card.closed && existing) this.#keyboards.delete(existing)
-      const result = existing
-        ? await this.#write(session.target, text, existing, reply_markup)
-        : await session.send({ type: 'telegram:keyboard', data: { text, reply_markup } })
-      if (card.closed) this.#keyboards.delete(result.messageId)
-      else this.#keyboards.set(result.messageId, entries)
-      return result
+      // A callback can arrive on the polling connection before the send/edit response.
+      const active = { entries, thread: session.target.thread, messageId: existing }
+      for (const key of entries.keys()) this.#pendingButtons.set(key, active)
+      try {
+        const result = existing
+          ? await this.#write(session.target, text, existing, reply_markup)
+          : await session.send({ type: 'telegram:keyboard', data: { text, reply_markup } })
+        if (!card.closed && (!existing || this.#keyboards.has(existing)))
+          this.#keyboards.set(result.messageId, active)
+        return result
+      } finally {
+        for (const key of entries.keys()) this.#pendingButtons.delete(key)
+      }
     }
     return {
       canPresent,
@@ -341,9 +355,12 @@ export class TelegramBotImpl implements TelegramBot {
     if (message && query.data) {
       const id = String(message.chat.id)
       const messageId = messageKey(id, message.message_id)
-      const action = this.#keyboards.get(messageId)?.get(query.data)
-      if (action) {
+      const active = this.#pendingButtons.get(query.data) ?? this.#keyboards.get(messageId)
+      const action = active?.entries.get(query.data)
+      if (active && action && (!active.messageId || active.messageId === messageId)) {
         const account = { platform, selfId: this.selfId }
+        // The callback may omit topic fields. The core still verifies the exact message ID.
+        const thread = threadOf(message) ?? active.thread
         handled =
           this.#host.interaction?.({
             ...action,
@@ -354,11 +371,12 @@ export class TelegramBotImpl implements TelegramBot {
               ...account,
               type: message.chat.type === 'private' ? 'private' : 'group',
               id,
-              thread: threadOf(message),
+              thread,
             },
           }) === 'handled'
       }
     }
+    this.#host.logger.debug({ platform, handled, messageId: message?.message_id }, 'Telegram 按钮回调')
     await this.#client.call('answerCallbackQuery', {
       callback_query_id: query.id,
       ...(!handled && { text: '此交互已结束' }),

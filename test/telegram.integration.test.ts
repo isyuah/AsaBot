@@ -36,7 +36,7 @@ const bodySchema = z.record(z.string(), z.unknown())
 class BotApi {
   readonly calls: { method: string; body: Record<string, unknown> }[] = []
   readonly pending: ((value: Response) => void)[] = []
-  intercept?: (method: string) => Response | undefined
+  intercept?: (method: string) => Response | Promise<Response> | undefined
   aborted = 0
   lastId = 100
 
@@ -526,6 +526,50 @@ describe('Telegram Bot API', () => {
     t.api.intercept = () => Response.json({ ok: false, error_code: 429, parameters: { retry_after: 90 } })
     await expect(session.send('限流')).rejects.toMatchObject({ code: 'RATE_LIMITED', outcome: 'not_sent' })
     expect(t.logs.join('')).not.toContain(t.token)
+  })
+
+  it('accepts a fast confirmation while sendMessage is in flight and validates the final message ID', async () => {
+    const plugin = definePlugin({
+      name: 'tg-confirm',
+      setup(ctx) {
+        ctx.command('confirm').action(async ({ session }) => {
+          const result = await session.ui.confirm({ title: '确认' })
+          return result.status === 'submitted' ? String(result.value) : result.status
+        })
+      },
+    })
+    const t = await fixture({ plugin })
+    await vi.waitFor(() => expect(t.api.pending).toHaveLength(1))
+    t.app.plugins.setBotEnabled(plugin.name, { platform: 'telegram', selfId: String(self.id) }, true)
+    const sent = Promise.withResolvers<Response>()
+    t.api.intercept = (method) => (method === 'sendMessage' ? sent.promise : undefined)
+    await t.api.push({ update_id: 1, message: { ...incoming, ...topic, text: '/confirm' } })
+    const markup = z
+      .object({ inline_keyboard: z.array(z.array(z.object({ callback_data: z.string() }))) })
+      .parse(t.api.bodies('sendMessage')[0]?.reply_markup)
+    const click = (id: number, message_id: number, button: number, thread?: number) => ({
+      update_id: id,
+      callback_query: {
+        id: String(id),
+        from: user,
+        data: markup.inline_keyboard[0]?.[button]?.callback_data,
+        message: {
+          ...incoming,
+          chat: group,
+          from: self,
+          message_id,
+          is_topic_message: !!thread,
+          message_thread_id: thread,
+        },
+      },
+    })
+    await t.api.push(click(2, 999, 1, 29), click(3, 101, 1, 30), click(4, 101, 0))
+    t.api.intercept = undefined
+    sent.resolve(answer({ message_id: 101 }))
+    await vi.waitFor(() =>
+      expect(t.api.bodies('sendMessage')[1]).toMatchObject({ text: 'true', message_thread_id: 29 }),
+    )
+    expect(t.api.bodies('answerCallbackQuery').at(-1)).toEqual({ callback_query_id: '4' })
   })
 
   it('scopes inline callbacks to their actor, message and topic, then removes the keyboard', async () => {
