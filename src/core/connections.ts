@@ -298,7 +298,7 @@ export class Connections {
                 ? 'waiting'
                 : 'offline',
           })
-        app.emit(event)
+        return app.emit(event)
       },
       registerBot: (bot) => {
         if (!current()) return

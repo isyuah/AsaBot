@@ -69,7 +69,8 @@ export interface AdapterHost {
   readonly logger: Logger
   readonly sessionServices: SessionServices
   readonly ignoreSelf: boolean
-  emit(event: AnyEvent): void
+  /** 标准宿主返回本次事件的分发完成信号，供需要结束回调的驱动等待。 */
+  emit(event: AnyEvent): void | Promise<void>
   registerBot(bot: Bot): void
   unregisterBot(bot: Bot): void
   registerUpgrade(path: string, handler: UpgradeHandler): () => void

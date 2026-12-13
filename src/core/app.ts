@@ -338,11 +338,11 @@ export class App implements AdapterHost {
     }
   }
 
-  emit(event: AnyEvent): void {
-    if (this.state === 'stopped') return
+  emit(event: AnyEvent): Promise<void> {
+    if (this.state === 'stopped') return Promise.resolve()
     if (event.name === 'bot.online' && this.getBot(event.platform, event.selfId) === event.bot)
       this.botAccounts.record(event.bot, this.getBotInfo(event.bot), event.time)
-    void this.dispatcher.dispatch(event).catch((error: unknown) => {
+    return this.dispatcher.dispatch(event).catch((error: unknown) => {
       this.logger.error({ err: error, event: event.name, eventId: event.id }, 'Event dispatch failed')
     })
   }
