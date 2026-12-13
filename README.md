@@ -326,6 +326,8 @@ React 插件可使用 [`@asabot/panel-ui`](packages/panel-ui/README.md) 复用�
 
 Telegram 默认订阅驱动支持的所有更新，`connections[].config.allowedUpdates` 可指定接收范围。Discord 将 `guildMembers` 和 `messageContent` 分开配置，均默认关闭。消息编辑走通知，编辑旧消息中的命令不会再次执行。平台字段可通过 `@asabot/core/telegram` 的 `isTelegramNotice` 和 `@asabot/core/discord` 的 `isDiscordNotice` 收窄。[插件事件](docs/guide/plugin.md)
 
+Discord 应用配置了 **Interactions Endpoint URL** 时，斜杠命令和组件点击由该地址接收。AsaBot 连接时会提示冲突，跳过 `/asa` 注册并将 `session.ui` 切换为文字交互。[Discord 接入](docs/DISCORD.md)
+
 例如，在插件的 `setup` 中欢迎新成员：
 
 ```ts

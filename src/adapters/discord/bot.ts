@@ -90,12 +90,15 @@ export class DiscordBot implements Bot {
     this.#transport = transport
     this.#shutdown = shutdown
     this.media = new DiscordMedia(shutdown, config.mediaMaxBytes)
-    this.capabilities = config.guildMembers
-      ? discordCapabilities
-      : {
-          ...discordCapabilities,
-          actions: discordCapabilities.actions.filter((action) => action !== 'getGroupMembers'),
-        }
+    const cards = transport.interactionDelivery !== 'http'
+    this.capabilities = {
+      segments: discordCapabilities.segments.filter((segment) => cards || segment !== 'discord:components'),
+      textStyles: discordCapabilities.textStyles,
+      actions: discordCapabilities.actions.filter(
+        (action) =>
+          (config.guildMembers || action !== 'getGroupMembers') && (cards || action !== 'interaction.cards'),
+      ),
+    }
   }
 
   get status() {
@@ -223,7 +226,8 @@ export class DiscordBot implements Bot {
     )
   }
 
-  interactionProvider(): InteractionProvider {
+  interactionProvider(): InteractionProvider | undefined {
+    if (!this.capabilities.actions.includes('interaction.cards')) return undefined
     return {
       canPresent,
       present: (session, card) => {

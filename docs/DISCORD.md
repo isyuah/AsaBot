@@ -41,6 +41,8 @@ connections:
 
 ## 验收
 
+连接时，适配器会检查 **Interactions Endpoint URL**。若已配置，Discord 会把整个应用的斜杠命令和组件点击发给该地址。此时 AsaBot 会提示配置冲突，跳过 `/asa` 注册并使用文字交互。已有的 `/asa` 仍可能出现在客户端。可以开启 Message Content 后使用普通文字命令，或在开发者后台清空该地址，保存并重连。切换会影响该应用的全部服务器和命令。[交互接收方式](https://docs.discord.com/developers/interactions/receiving-and-responding)
+
 1. 连接显示在线后，在机器人设置中启用要使用的插件。输入 `/asa`，在 `command` 选项填 `help`，可选 `file` 上传附件。`help` 和 `/help` 都会转成框架命令 `/help`。若斜杠命令列表暂未更新，先检查安装作用域和注册范围，等待 Discord 同步。
 2. 用私信、直接 @机器人、文字频道与线程分别触发同一个命令。默认关闭 `messageContent` 时，群内文本交互可通过 @机器人 提交。需要读取未提及机器人的任意回复或引用原文时开启对应权限。
 3. 用带 `session.ui.confirm()` 或 `session.ui.select()` 的插件验证按钮和菜单，再用 `session.progress()` 验证原消息更新。重启后旧交互已过期，点击会收到仅自己可见的提示。

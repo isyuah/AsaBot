@@ -88,7 +88,15 @@ export class DiscordAdapter implements Adapter {
         }
         this.#retries = 0
         running.bot.setStatus('online')
-        host.connection?.update({ state: 'online' })
+        const delivery = transport.interactionDelivery
+        const error =
+          delivery === 'http'
+            ? 'Discord 已配置 Interactions Endpoint URL，斜杠命令和按钮由外部服务接收。请清空该地址后重新连接，当前使用文字交互。'
+            : delivery === 'unknown'
+              ? 'Discord 应用交互投递方式查询失败，请检查网络和 Interactions Endpoint URL 配置。'
+              : undefined
+        if (error) log.warn(error)
+        host.connection?.update({ state: 'online', error })
       },
       reconnecting: () => {
         if (!current()) return

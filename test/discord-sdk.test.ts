@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { Client, Events, GatewayIntentBits } from 'discord.js'
-import { afterEach, expect, it, vi } from 'vitest'
+import { Client, Events, GatewayIntentBits, REST } from 'discord.js'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { discordSchema } from '../src/adapters/discord/config.ts'
 import { DiscordGateway } from '../src/adapters/discord/sdk.ts'
 import type { DiscordHandlers } from '../src/adapters/discord/transport.ts'
+
+beforeEach(() => {
+  vi.spyOn(REST.prototype, 'get').mockResolvedValueOnce({ interactions_endpoint_url: null })
+})
 
 afterEach(() => {
   vi.restoreAllMocks()

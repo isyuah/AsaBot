@@ -60,6 +60,7 @@ export interface DiscordHandlers {
 }
 
 export interface DiscordTransport {
+  readonly interactionDelivery?: 'gateway' | 'http' | 'unknown'
   start(handlers: DiscordHandlers): Promise<void>
   close(): Promise<void>
   send(target: MessageTarget, payload: DiscordDelivery): Promise<string>

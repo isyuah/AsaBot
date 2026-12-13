@@ -15,6 +15,7 @@ import {
   Routes,
   type User,
 } from 'discord.js'
+import { z } from 'zod'
 import type { GroupInfo, GroupMemberInfo, MessageTarget } from '../../core/bot.ts'
 import type { DiscordOperation } from './actions.ts'
 import type { DiscordConfig } from './config.ts'
@@ -82,6 +83,7 @@ function messageInfo(message: Message): DiscordMessage {
 }
 
 export class DiscordGateway implements DiscordTransport {
+  interactionDelivery: 'gateway' | 'http' | 'unknown' = 'unknown'
   readonly #config: DiscordConfig
   readonly #client: Client
   readonly #originals = new Map<string, { webhook: InteractionWebhook; expiresAt: number }>()
@@ -111,6 +113,19 @@ export class DiscordGateway implements DiscordTransport {
   async start(handlers: DiscordHandlers) {
     const client = this.#client
     const config = this.#config
+    // READY only includes a partial application. Resolve delivery before accepting messages.
+    try {
+      const app = await client.rest.setToken(config.token).get(Routes.currentApplication())
+      const { interactions_endpoint_url } = z
+        .object({ interactions_endpoint_url: z.string().nullish() })
+        .parse(app)
+      this.interactionDelivery = interactions_endpoint_url ? 'http' : 'gateway'
+    } catch (error) {
+      if (this.#closed) return
+      if (error instanceof Error && 'status' in error && error.status === 401) return handlers.failed('auth')
+      this.interactionDelivery = 'unknown'
+    }
+    if (this.#closed) return
     let ready = false
     const offline = new Set<number>()
     const resume = (id: number) => {
@@ -136,7 +151,7 @@ export class DiscordGateway implements DiscordTransport {
       if (this.#closed) return
       ready = true
       handlers.ready(userInfo(loggedIn.user))
-      if (config.slashCommands) {
+      if (config.slashCommands && this.interactionDelivery !== 'http') {
         // Discord upserts a command of the same name, preserving other application commands.
         void loggedIn.application.commands
           .create(

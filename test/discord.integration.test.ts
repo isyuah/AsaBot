@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Client, Events, GatewayIntentBits } from 'discord.js'
+import { Client, Events, GatewayIntentBits, REST } from 'discord.js'
 import pino from 'pino'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -47,6 +47,7 @@ function command(text: string, id: string): DiscordCommand {
 }
 
 class Gateway implements DiscordTransport {
+  interactionDelivery: 'gateway' | 'http' = 'gateway'
   callbacks?: DiscordHandlers
   get events() {
     if (!this.callbacks) throw new Error('尚未启动')
@@ -67,12 +68,16 @@ class Gateway implements DiscordTransport {
   execute = vi.fn<DiscordTransport['execute']>(async () => {})
 }
 
-async function fixture(plugin?: ReturnType<typeof definePlugin>, useSdk = false) {
+async function fixture(plugin?: ReturnType<typeof definePlugin>, useSdk = false, endpoint?: string) {
   const dataDir = await mkdtemp(join(tmpdir(), 'asabot-discord-'))
   cleanup.push(() => rm(dataDir, { recursive: true, force: true }))
   const gateway = new Gateway()
+  if (endpoint) gateway.interactionDelivery = 'http'
   const logs: string[] = []
-  const config = { token: randomUUID(), guildMembers: useSdk, slashCommands: !useSdk }
+  const config = { token: randomUUID(), guildMembers: useSdk, slashCommands: !useSdk || !!endpoint }
+  if (useSdk)
+    vi.spyOn(REST.prototype, 'get').mockResolvedValue({ interactions_endpoint_url: endpoint ?? null })
+  const application = { commands: { create: vi.fn(async () => {}) } }
   const login = useSdk ? vi.spyOn(Client.prototype, 'login').mockResolvedValue(config.token) : undefined
   const app = createApp(
     configSchema.parse({
@@ -105,20 +110,53 @@ async function fixture(plugin?: ReturnType<typeof definePlugin>, useSdk = false)
   if (plugin) app.plugins.register(plugin)
   cleanup.push(() => app.stop())
   await app.start()
+  if (login) await vi.waitFor(() => expect(login).toHaveBeenCalled())
   const client = login?.mock.contexts[0]
   if (client instanceof Client) {
     Reflect.apply(client.emit, client, [
       Events.ClientReady,
-      { user: { id: self.userId, displayName: self.nickname, displayAvatarURL: () => '' } },
+      { application, user: { id: self.userId, displayName: self.nickname, displayAvatarURL: () => '' } },
     ])
   }
   const bot = app.getBot('discord', self.userId)
   if (!bot) throw new Error('机器人未注册')
   if (plugin) app.plugins.setBotEnabled(plugin.name, bot, true)
-  return { app, gateway, bot, sessions, logs, config, client }
+  return { app, gateway, bot, sessions, logs, config, client, application }
 }
 
 describe('Discord', () => {
+  it('keeps messages online but avoids registering commands or offering cards routed to an HTTP endpoint', async () => {
+    const endpoint = `https://example.org/${randomUUID()}`
+    const { application, bot, logs } = await fixture(undefined, true, endpoint)
+    expect(bot.status).toBe('online')
+    expect(bot.capabilities.actions).not.toContain('interaction.cards')
+    expect(application.commands.create).not.toHaveBeenCalled()
+    expect(logs.join('')).toContain('Interactions Endpoint URL')
+    expect(logs.join('')).not.toContain(endpoint)
+  })
+
+  it('completes a confirmation by text when Discord delivers interactions elsewhere', async () => {
+    const { gateway, app } = await fixture(
+      definePlugin({
+        name: 'discord-confirm',
+        setup(ctx) {
+          ctx.command('confirm').action(async ({ session }) => {
+            const result = await session.ui.confirm({ title: '确认' })
+            return result.status === 'submitted' ? String(result.value) : result.status
+          })
+        },
+      }),
+      false,
+      'https://example.org/discord',
+    )
+    gateway.events.message(message('/confirm'))
+    await app.whenIdle()
+    expect(gateway.send.mock.calls[0]?.[1].components).toBeUndefined()
+    gateway.events.message(message('是', { id: '501' }))
+    await app.whenIdle()
+    expect(gateway.send.mock.calls.at(-1)?.[1].content).toBe('true')
+  })
+
   it('delivers uncached gateway notices to plugins without replaying commands or disclosing nested tokens', async () => {
     const notices: unknown[] = []
     const { client, app, sessions, logs } = await fixture(
