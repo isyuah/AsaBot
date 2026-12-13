@@ -8,6 +8,10 @@ export const discordSchema = z.object({
     .boolean()
     .default(false)
     .meta({ title: '读取普通频道消息（需要 Message Content Intent）' }),
+  guildMembers: z
+    .boolean()
+    .default(false)
+    .meta({ title: '订阅成员变化和读取成员列表（需要 Server Members Intent）' }),
   slashCommands: z.boolean().default(true).meta({ title: '注册并接收 /asa 命令' }),
   commandGuildId: z
     .string()

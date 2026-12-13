@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Client, Events, GatewayIntentBits } from 'discord.js'
 import pino from 'pino'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -12,7 +13,9 @@ import {
   type DiscordTransport,
   discordDefinition,
   discordSchema,
+  isDiscordNotice,
 } from '../src/adapters/discord/index.ts'
+import { DiscordGateway } from '../src/adapters/discord/sdk.ts'
 import { configSchema } from '../src/core/config/schema.ts'
 import { createApp, definePlugin, type Session, seg } from '../src/index.ts'
 
@@ -23,6 +26,7 @@ const author = { userId: '222', nickname: '用户' }
 afterEach(async () => {
   vi.unstubAllGlobals()
   for (const dispose of cleanup.splice(0).reverse()) await dispose()
+  vi.restoreAllMocks()
 })
 
 function message(text: string, fields: Partial<DiscordMessage> = {}): DiscordMessage {
@@ -57,14 +61,19 @@ class Gateway implements DiscordTransport {
   edit = vi.fn<DiscordTransport['edit']>(async () => {})
   delete = vi.fn<DiscordTransport['delete']>(async () => {})
   get = vi.fn<DiscordTransport['get']>(async () => message('原文', { id: '123' }))
+  groups = vi.fn<DiscordTransport['groups']>(async () => [])
+  member = vi.fn<DiscordTransport['member']>(async (groupId) => ({ groupId, ...author }))
+  members = vi.fn<DiscordTransport['members']>(async () => [])
+  execute = vi.fn<DiscordTransport['execute']>(async () => {})
 }
 
-async function fixture(plugin?: ReturnType<typeof definePlugin>) {
+async function fixture(plugin?: ReturnType<typeof definePlugin>, useSdk = false) {
   const dataDir = await mkdtemp(join(tmpdir(), 'asabot-discord-'))
   cleanup.push(() => rm(dataDir, { recursive: true, force: true }))
   const gateway = new Gateway()
   const logs: string[] = []
-  const config = { token: randomUUID() }
+  const config = { token: randomUUID(), guildMembers: useSdk, slashCommands: !useSdk }
+  const login = useSdk ? vi.spyOn(Client.prototype, 'login').mockResolvedValue(config.token) : undefined
   const app = createApp(
     configSchema.parse({
       dataDir,
@@ -80,7 +89,9 @@ async function fixture(plugin?: ReturnType<typeof definePlugin>) {
             ...discordDefinition,
             id: 'discord-fixture',
             create(input, host) {
-              return new DiscordAdapter(discordSchema.parse(input), host, { createTransport: () => gateway })
+              return new DiscordAdapter(discordSchema.parse(input), host, {
+                createTransport: (settings) => (useSdk ? new DiscordGateway(settings) : gateway),
+              })
             },
           },
         },
@@ -94,13 +105,104 @@ async function fixture(plugin?: ReturnType<typeof definePlugin>) {
   if (plugin) app.plugins.register(plugin)
   cleanup.push(() => app.stop())
   await app.start()
+  const client = login?.mock.contexts[0]
+  if (client instanceof Client) {
+    Reflect.apply(client.emit, client, [
+      Events.ClientReady,
+      { user: { id: self.userId, displayName: self.nickname, displayAvatarURL: () => '' } },
+    ])
+  }
   const bot = app.getBot('discord', self.userId)
   if (!bot) throw new Error('机器人未注册')
   if (plugin) app.plugins.setBotEnabled(plugin.name, bot, true)
-  return { app, gateway, bot, sessions, logs, config }
+  return { app, gateway, bot, sessions, logs, config, client }
 }
 
 describe('Discord', () => {
+  it('delivers uncached gateway notices to plugins without replaying commands or disclosing nested tokens', async () => {
+    const notices: unknown[] = []
+    const { client, app, sessions, logs } = await fixture(
+      definePlugin({
+        name: 'discord-notices',
+        setup(ctx) {
+          ctx.on('notice.discord', (event) => {
+            if (!isDiscordNotice(event)) return
+            const { name, guildId, channelId, groupId, thread, userId, messageId, messageIds, raw } = event
+            notices.push({ name, guildId, channelId, groupId, thread, userId, messageId, messageIds, raw })
+          })
+        },
+      }),
+      true,
+    )
+    if (!(client instanceof Client)) throw new Error('Gateway client missing')
+    expect(
+      client.options.intents.has([
+        GatewayIntentBits.GuildMembers,
+        GatewayIntentBits.GuildMessageReactions,
+        GatewayIntentBits.DirectMessagePolls,
+      ]),
+    ).toBe(true)
+    const dispatch = (t: string, d: unknown) => Reflect.apply(client.emit, client, [Events.Raw, { t, d }])
+    const channel = { guild_id: '444', channel_id: '333' }
+    const secret = randomUUID()
+    dispatch('MESSAGE_UPDATE', { ...channel, id: '500', content: '/help', attachments: [{ url: secret }] })
+    dispatch('MESSAGE_DELETE', { ...channel, id: '501' })
+    dispatch('MESSAGE_DELETE_BULK', { ...channel, ids: ['502', '503'] })
+    dispatch('MESSAGE_REACTION_ADD', {
+      channel_id: '888',
+      message_id: '504',
+      user_id: '222',
+      emoji: { id: null, name: '👍' },
+    })
+    dispatch('MESSAGE_POLL_VOTE_REMOVE', { ...channel, message_id: '505', answer_id: 3, user_id: '222' })
+    dispatch('GUILD_MEMBER_UPDATE', { guild_id: '444', user: { id: '222', token: secret }, roles: ['123'] })
+    dispatch('THREAD_DELETE', { guild_id: '444', id: '555', type: 11, parent_id: '333' })
+    dispatch('GUILD_DELETE', { id: '444', unavailable: true })
+    dispatch('INTERACTION_CREATE', { token: secret })
+    dispatch('MESSAGE_REACTION_ADD', { ...channel, message_id: '506', token: secret })
+    await app.whenIdle()
+    expect(sessions).toHaveLength(0)
+    expect(notices).toMatchObject([
+      { name: 'notice.discord.message.updated', messageId: '333:500', raw: { content: '/help' } },
+      { name: 'notice.discord.message.deleted', messageId: '333:501', groupId: '333' },
+      { name: 'notice.discord.message.bulkDeleted', messageIds: ['333:502', '333:503'] },
+      { name: 'notice.discord.reaction.added', messageId: '888:504', userId: '222', groupId: undefined },
+      { name: 'notice.discord.poll.voteRemoved', userId: '222', raw: { answer_id: 3 } },
+      { name: 'notice.discord.member.updated', guildId: '444', userId: '222', groupId: undefined },
+      { name: 'notice.discord.thread.deleted', groupId: '333', thread: { id: '555' } },
+      { name: 'notice.discord.guild.unavailable', guildId: '444' },
+    ])
+    expect(JSON.stringify(notices)).not.toContain(secret)
+    expect(logs.join('')).not.toContain(secret)
+  })
+
+  it('validates management operations and the member intent before sending requests', async () => {
+    const { bot, gateway, config } = await fixture()
+    expect(bot.capabilities.actions).not.toContain('getGroupMembers')
+    await expect(bot.getGroupMembers('333')).rejects.toThrow()
+    expect(gateway.members).not.toHaveBeenCalled()
+    await expect(bot.kickMember('333', '222', { rejectRequest: true })).rejects.toThrow()
+    await expect(bot.muteMember('333', '222', 28 * 86400_000 + 1)).rejects.toMatchObject({ status: 400 })
+    await expect(
+      bot.call('addMemberRole', { groupId: '333', userId: '222', roleId: '../' }),
+    ).rejects.toMatchObject({ status: 400 })
+    await expect(bot.call('other', { action: 'kickMember' })).rejects.toThrow()
+    expect(gateway.execute).not.toHaveBeenCalled()
+    gateway.execute.mockRejectedValueOnce(
+      Object.assign(new Error(config.token), { status: 403, code: 50013 }),
+    )
+    const failed = bot.muteMember('333', '222', 0)
+    await expect(failed).rejects.toMatchObject({ status: 403, code: 50013 })
+    await expect(failed).rejects.not.toThrow(config.token)
+    await bot.setMemberCard('333', '222', '')
+    expect(gateway.execute).toHaveBeenCalledWith({
+      action: 'setMemberCard',
+      groupId: '333',
+      userId: '222',
+      card: '',
+    })
+  })
+
   it('isolates direct messages, guild threads, duplicate dispatches and bot mentions', async () => {
     const { gateway, sessions, app } = await fixture()
     const thread = message('<@!111> hello', { parentId: '101', replyId: '123' })

@@ -4,9 +4,11 @@ import { DiscordAdapter } from './adapter.ts'
 import { discordCapabilities } from './bot.ts'
 import { discordSchema, platform } from './config.ts'
 
+export type { DiscordOperation } from './actions.ts'
 export { DiscordAdapter, type DiscordAdapterOptions } from './adapter.ts'
 export { discordCapabilities } from './bot.ts'
 export { type DiscordConfig, discordSchema } from './config.ts'
+export { type DiscordNotice, type DiscordNoticeEvent, isDiscordNotice } from './events.ts'
 export type {
   DiscordAction,
   DiscordAttachment,

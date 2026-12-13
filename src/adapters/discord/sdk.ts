@@ -3,17 +3,22 @@ import {
   type Attachment,
   Client,
   Events,
+  type GatewayDispatchPayload,
   GatewayIntentBits,
+  type GuildMember,
   type Interaction,
   type InteractionWebhook,
   type Message,
   MessageFlags,
   Partials,
   PermissionFlagsBits,
+  Routes,
   type User,
 } from 'discord.js'
-import type { MessageTarget } from '../../core/bot.ts'
+import type { GroupInfo, GroupMemberInfo, MessageTarget } from '../../core/bot.ts'
+import type { DiscordOperation } from './actions.ts'
 import type { DiscordConfig } from './config.ts'
+import { type DiscordNotice, parseNotice } from './events.ts'
 import {
   type DiscordDelivery,
   DiscordError,
@@ -26,6 +31,24 @@ import {
 
 function userInfo(user: User) {
   return { userId: user.id, nickname: user.displayName, avatar: user.displayAvatarURL() }
+}
+
+function memberInfo(groupId: string, member: GuildMember): GroupMemberInfo {
+  return {
+    ...userInfo(member.user),
+    groupId,
+    guildId: member.guild.id,
+    avatar: member.displayAvatarURL(),
+    card: member.nickname ?? undefined,
+    role:
+      member.id === member.guild.ownerId
+        ? 'owner'
+        : member.permissions.has(PermissionFlagsBits.Administrator)
+          ? 'admin'
+          : 'member',
+    roleIds: [...member.roles.cache.keys()].filter((id) => id !== member.guild.id),
+    timeoutUntil: member.communicationDisabledUntilTimestamp ?? undefined,
+  }
 }
 
 function attachmentInfo(attachment: Attachment) {
@@ -71,6 +94,12 @@ export class DiscordGateway implements DiscordTransport {
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMessages,
         GatewayIntentBits.DirectMessages,
+        GatewayIntentBits.GuildMessageReactions,
+        GatewayIntentBits.DirectMessageReactions,
+        GatewayIntentBits.GuildMessagePolls,
+        GatewayIntentBits.DirectMessagePolls,
+        GatewayIntentBits.GuildModeration,
+        ...(config.guildMembers ? [GatewayIntentBits.GuildMembers] : []),
         ...(config.messageContent ? [GatewayIntentBits.MessageContent] : []),
       ],
       partials: [Partials.Channel],
@@ -132,6 +161,21 @@ export class DiscordGateway implements DiscordTransport {
           )
           .catch(() => handlers.failed('registration'))
       }
+    })
+    // The high-level SDK events omit uncached messages, users or reactions.
+    client.on(Events.Raw, (packet: GatewayDispatchPayload) => {
+      if (this.#closed || !ready) return
+      let notice: DiscordNotice | undefined
+      try {
+        notice = parseNotice(packet.t, packet.d, (id) => {
+          const channel = client.channels.cache.get(id)
+          return channel?.isThread() ? (channel.parentId ?? undefined) : undefined
+        })
+      } catch {
+        handlers.invalidNotice(packet.t)
+        return
+      }
+      if (notice) handlers.notice(notice)
     })
     client.on(Events.MessageCreate, (message) => {
       if (
@@ -290,5 +334,122 @@ export class DiscordGateway implements DiscordTransport {
   async get(key: string) {
     const { channelId, id } = messageAddress(key)
     return messageInfo(await (await this.#channel(channelId)).messages.fetch({ message: id, force: true }))
+  }
+
+  async groups(): Promise<GroupInfo[]> {
+    const groups: GroupInfo[] = []
+    for (const guild of this.#client.guilds.cache.values()) {
+      if (!guild.available) continue
+      for (const channel of guild.channels.cache.values()) {
+        if (!channel.isSendable() || channel.isThread() || !channel.viewable) continue
+        groups.push({
+          groupId: channel.id,
+          groupName: channel.name,
+          guildId: guild.id,
+          guildName: guild.name,
+        })
+      }
+    }
+    return groups
+  }
+
+  async #guildChannel(groupId: string) {
+    const channel = await this.#client.channels.fetch(groupId)
+    if (!channel || channel.isDMBased() || channel.isThread() || !channel.viewable)
+      throw new DiscordError(404)
+    return channel
+  }
+
+  async member(groupId: string, userId: string) {
+    const channel = await this.#guildChannel(groupId)
+    const member = await channel.guild.members.fetch({ user: userId, force: true, cache: false })
+    if (!channel.permissionsFor(member).has(PermissionFlagsBits.ViewChannel)) throw new DiscordError(404)
+    return memberInfo(groupId, member)
+  }
+
+  async members(groupId: string) {
+    const channel = await this.#guildChannel(groupId)
+    const result: GroupMemberInfo[] = []
+    let after: string | undefined
+    while (!this.#closed) {
+      const page = await channel.guild.members.list({ limit: 1000, after, cache: false })
+      for (const member of page.values()) {
+        if (channel.permissionsFor(member).has(PermissionFlagsBits.ViewChannel))
+          result.push(memberInfo(groupId, member))
+      }
+      if (page.size < 1000) return result
+      const cursor = page.lastKey()
+      if (!cursor || (after && BigInt(cursor) <= BigInt(after))) throw new DiscordError(502)
+      after = cursor
+    }
+    throw new DiscordError()
+  }
+
+  async execute(input: DiscordOperation) {
+    if ('messageId' in input) {
+      const { channelId, id } = messageAddress(input.messageId)
+      const channel = await this.#channel(channelId)
+      switch (input.action) {
+        case 'addReaction':
+        case 'removeReaction': {
+          const emoji = input.emoji.includes(':') ? input.emoji : encodeURIComponent(input.emoji)
+          const route = Routes.channelMessageOwnReaction(channelId, id, emoji)
+          if (input.action === 'addReaction') await this.#client.rest.put(route)
+          else await this.#client.rest.delete(route)
+          return
+        }
+        case 'pinMessage':
+          return channel.messages.pin(id)
+        case 'unpinMessage':
+          return channel.messages.unpin(id)
+        case 'endPoll':
+          await channel.messages.endPoll(id)
+          return
+        case 'startThread': {
+          const source = await channel.messages.fetch(id)
+          const thread = await source.startThread({ name: input.name })
+          return { id: thread.id, rootMessageId: thread.id }
+        }
+      }
+    }
+    if ('threadId' in input) {
+      const thread = await this.#channel(input.threadId)
+      if (!thread.isThread() || thread.parentId !== input.groupId) throw new DiscordError(404)
+      if (input.action === 'setThreadArchived') await thread.setArchived(input.archived)
+      else if (input.action === 'joinThread') await thread.join()
+      else await thread.leave()
+      return
+    }
+    const { guild } = await this.#guildChannel(input.groupId)
+    switch (input.action) {
+      case 'listRoles': {
+        const roles = await guild.roles.fetch()
+        return roles.map((role) => ({
+          id: role.id,
+          name: role.name,
+          position: role.position,
+          managed: role.managed,
+          permissions: role.permissions.bitfield.toString(),
+        }))
+      }
+      case 'addMemberRole':
+      case 'removeMemberRole': {
+        const route = Routes.guildMemberRole(guild.id, input.userId, input.roleId)
+        if (input.action === 'addMemberRole') await this.#client.rest.put(route)
+        else await this.#client.rest.delete(route)
+        return
+      }
+      case 'muteMember':
+        await guild.members.edit(input.userId, {
+          communicationDisabledUntil: input.duration === 0 ? null : Date.now() + input.duration,
+        })
+        return
+      case 'kickMember':
+        await guild.members.kick(input.userId)
+        return
+      case 'setMemberCard':
+        await guild.members.edit(input.userId, { nick: input.card || null })
+        return
+    }
   }
 }

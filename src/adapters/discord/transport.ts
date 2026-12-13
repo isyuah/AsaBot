@@ -1,5 +1,7 @@
 import type { BaseMessageOptions } from 'discord.js'
-import type { MessageTarget, UserInfo } from '../../core/bot.ts'
+import type { GroupInfo, GroupMemberInfo, MessageTarget, UserInfo } from '../../core/bot.ts'
+import type { DiscordOperation } from './actions.ts'
+import type { DiscordNotice } from './events.ts'
 
 export interface DiscordAttachment {
   name: string
@@ -50,6 +52,8 @@ export interface DiscordHandlers {
   reconnecting(): void
   failed(reason: 'auth' | 'intent' | 'gateway' | 'registration' | 'network'): void
   message(message: DiscordMessage): void
+  notice(notice: DiscordNotice): void
+  invalidNotice(platformType: string): void
   command(command: DiscordCommand): Promise<void>
   component(action: DiscordAction): Promise<void>
   interactionError(eventId: string): void
@@ -62,6 +66,10 @@ export interface DiscordTransport {
   edit(messageId: string, payload: DiscordDelivery): Promise<void>
   delete(messageId: string): Promise<void>
   get(messageId: string): Promise<DiscordMessage>
+  groups(): Promise<GroupInfo[]>
+  member(groupId: string, userId: string): Promise<GroupMemberInfo>
+  members(groupId: string): Promise<GroupMemberInfo[]>
+  execute(operation: DiscordOperation): Promise<unknown>
 }
 
 export function messageKey(channelId: string, messageId: string): string {

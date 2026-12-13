@@ -15,7 +15,8 @@ import type { ProgressProvider } from '../../core/event/progress.ts'
 import type { InteractionProvider } from '../../core/interaction/types.ts'
 import { type Message, normalizeSendable, type Sendable, seg } from '../../core/message/index.ts'
 import { LruSet } from '../../core/utils/lru.ts'
-import { platform } from './config.ts'
+import { operation, snowflake } from './actions.ts'
+import { type DiscordConfig, platform } from './config.ts'
 import { canPresent, renderCard } from './interactions.ts'
 import { DiscordMedia } from './media.ts'
 import { incoming, outgoing } from './message.ts'
@@ -37,6 +38,13 @@ export const discordCapabilities: BotCapabilities = {
     'getMessage',
     'deleteMessage',
     'getSelf',
+    'getGroupList',
+    'getGroupMember',
+    'getGroupMembers',
+    'muteMember',
+    'kickMember',
+    'setMemberCard',
+    'call',
     'media.read',
     'progress.edit',
     'interaction.cards',
@@ -54,7 +62,7 @@ function classify(error: unknown) {
 
 export class DiscordBot implements Bot {
   readonly platform = platform
-  readonly capabilities = discordCapabilities
+  readonly capabilities: BotCapabilities
   readonly selfId: string
   readonly nickname: string
   readonly avatar?: string
@@ -72,7 +80,7 @@ export class DiscordBot implements Bot {
     host: AdapterHost,
     transport: DiscordTransport,
     shutdown: AbortSignal,
-    mediaMaxBytes: number,
+    config: DiscordConfig,
   ) {
     this.#self = self
     this.selfId = self.userId
@@ -81,7 +89,13 @@ export class DiscordBot implements Bot {
     this.#host = host
     this.#transport = transport
     this.#shutdown = shutdown
-    this.media = new DiscordMedia(shutdown, mediaMaxBytes)
+    this.media = new DiscordMedia(shutdown, config.mediaMaxBytes)
+    this.capabilities = config.guildMembers
+      ? discordCapabilities
+      : {
+          ...discordCapabilities,
+          actions: discordCapabilities.actions.filter((action) => action !== 'getGroupMembers'),
+        }
   }
 
   get status() {
@@ -280,28 +294,39 @@ export class DiscordBot implements Bot {
   async getForward(): Promise<never> {
     throw new UnsupportedError(platform, 'getForward')
   }
-  async getGroupList(): Promise<never> {
-    throw new UnsupportedError(platform, 'getGroupList')
+  async getGroupList() {
+    this.#online()
+    return request(() => this.#transport.groups())
   }
-  async getGroupMember(): Promise<never> {
-    throw new UnsupportedError(platform, 'getGroupMember')
+  async getGroupMember(groupId: string, userId: string) {
+    this.#online()
+    if (!snowflake.safeParse(groupId).success || !snowflake.safeParse(userId).success)
+      throw new DiscordError(400)
+    return request(() => this.#transport.member(groupId, userId))
   }
-  async getGroupMembers(): Promise<never> {
-    throw new UnsupportedError(platform, 'getGroupMembers')
+  async getGroupMembers(groupId: string) {
+    this.#online()
+    if (!this.capabilities.actions.includes('getGroupMembers'))
+      throw new UnsupportedError(platform, 'getGroupMembers')
+    if (!snowflake.safeParse(groupId).success) throw new DiscordError(400)
+    return request(() => this.#transport.members(groupId))
   }
-  async muteMember(): Promise<never> {
-    throw new UnsupportedError(platform, 'muteMember')
+  async muteMember(groupId: string, userId: string, duration: number) {
+    await this.call('muteMember', { groupId, userId, duration })
   }
-  async kickMember(): Promise<never> {
-    throw new UnsupportedError(platform, 'kickMember')
+  async kickMember(groupId: string, userId: string, options?: { rejectRequest?: boolean }) {
+    if (options?.rejectRequest) throw new UnsupportedError(platform, 'kickMember.rejectRequest')
+    await this.call('kickMember', { groupId, userId })
   }
-  async setMemberCard(): Promise<never> {
-    throw new UnsupportedError(platform, 'setMemberCard')
+  async setMemberCard(groupId: string, userId: string, card: string) {
+    await this.call('setMemberCard', { groupId, userId, card })
   }
   async getFriendList(): Promise<never> {
     throw new UnsupportedError(platform, 'getFriendList')
   }
-  async call(): Promise<never> {
-    throw new UnsupportedError(platform, 'call')
+  async call(action: string, params: Record<string, unknown> = {}) {
+    this.#online()
+    const input = operation(action, params)
+    return request(() => this.#transport.execute(input))
   }
 }

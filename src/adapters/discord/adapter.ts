@@ -27,7 +27,7 @@ interface Running {
 
 const failures = {
   auth: 'Discord 认证失败，请检查 Bot Token',
-  intent: 'Discord 未授权 Intent，请检查 Message Content 配置',
+  intent: 'Discord 未授权 Intent，请检查 Message Content 和 Server Members 配置',
   gateway: 'Discord Gateway 拒绝连接，请检查应用与分片设置',
   registration: 'Discord /asa 注册失败，请检查应用命令权限和服务器 ID',
   network: 'Discord Gateway 连接失败，正在重试',
@@ -76,7 +76,7 @@ export class DiscordAdapter implements Adapter {
       ready: (self) => {
         if (!current()) return
         if (!running.bot) {
-          const bot = new DiscordBot(self, host, transport, running.shutdown.signal, config.mediaMaxBytes)
+          const bot = new DiscordBot(self, host, transport, running.shutdown.signal, config)
           try {
             host.registerBot(bot)
           } catch {
@@ -101,6 +101,24 @@ export class DiscordAdapter implements Adapter {
           log.warn(failures.registration)
           host.connection?.update({ state: 'online', error: failures.registration })
         } else this.#failed(running, reason)
+      },
+      invalidNotice: (platformType) => {
+        if (current()) log.warn({ platformType }, 'Discord 通知字段无效')
+      },
+      notice: (notice) => {
+        const bot = running.bot
+        if (!current() || !bot) return
+        void Promise.resolve(
+          host.emit({
+            ...notice,
+            kind: 'notice',
+            id: randomUUID(),
+            time: Date.now(),
+            platform,
+            selfId: bot.selfId,
+            bot,
+          }),
+        ).catch(() => log.warn({ platformType: notice.platformType }, 'Discord 通知分发失败'))
       },
       message: (message) => {
         if (!current() || !running.bot || (message.author.userId === running.bot.selfId && host.ignoreSelf))

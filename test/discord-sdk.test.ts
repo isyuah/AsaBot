@@ -9,6 +9,85 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it('uses guild routes for channel management, filters paged members by visibility and checks thread parents', async () => {
+  const token = randomUUID()
+  const login = vi.spyOn(Client.prototype, 'login').mockResolvedValue(token)
+  const sdk = new DiscordGateway(discordSchema.parse({ token, guildMembers: true, slashCommands: false }))
+  await sdk.start({
+    ready: vi.fn(),
+    reconnecting: vi.fn(),
+    failed: vi.fn(),
+    message: vi.fn(),
+    notice: vi.fn(),
+    invalidNotice: vi.fn(),
+    command: vi.fn(),
+    component: vi.fn(),
+    interactionError: vi.fn(),
+  })
+  try {
+    const client = login.mock.contexts[0]
+    if (!(client instanceof Client)) throw new Error('Gateway client missing')
+    const member = (id: string) => ({
+      user: { id, username: `member${id}`, discriminator: '0', avatar: null },
+      roles: [],
+    })
+    Reflect.set(client, 'user', member('111').user)
+    const get = vi.spyOn(client.rest, 'get').mockResolvedValueOnce({
+      id: '444',
+      name: 'test',
+      owner_id: '111',
+      roles: [{ id: '444', name: '@everyone', permissions: '1024' }],
+      channels: [
+        {
+          id: '333',
+          guild_id: '444',
+          type: 0,
+          name: 'general',
+          permission_overwrites: [{ type: 1, id: '1000', allow: '0', deny: '1024' }],
+        },
+      ],
+      threads: [{ id: '555', guild_id: '444', parent_id: '333', type: 11, name: 'thread' }],
+      members: [member('111')],
+    })
+    await client.guilds.fetch('444')
+    expect(await sdk.groups()).toMatchObject([{ groupId: '333', groupName: 'general', guildId: '444' }])
+    const pages: (string | null | undefined)[] = []
+    get.mockImplementation(async (path, options) => {
+      if (path === '/guilds/444/members') {
+        const after = options?.query?.get('after')
+        pages.push(after)
+        return after ? [member('2000')] : Array.from({ length: 1000 }, (_, i) => member(String(1000 + i)))
+      }
+      throw new Error(`unexpected route ${path}`)
+    })
+    const members = await sdk.members('333')
+    expect(pages).toEqual([null, '1999'])
+    expect(members).toHaveLength(1000)
+    expect(members[0]?.userId).toBe('1001')
+    expect(members.at(-1)?.userId).toBe('2000')
+    const patch = vi.spyOn(client.rest, 'patch').mockResolvedValue(member('222'))
+    const put = vi.spyOn(client.rest, 'put').mockResolvedValue(undefined)
+    const remove = vi.spyOn(client.rest, 'delete').mockResolvedValue(undefined)
+    const target = { groupId: '333', userId: '222' }
+    await sdk.execute({ action: 'muteMember', ...target, duration: 0 })
+    expect(patch).toHaveBeenCalledWith(
+      '/guilds/444/members/222',
+      expect.objectContaining({ body: expect.objectContaining({ communication_disabled_until: null }) }),
+    )
+    await sdk.execute({ action: 'addMemberRole', ...target, roleId: '777' })
+    expect(put).toHaveBeenCalledWith('/guilds/444/members/222/roles/777')
+    await sdk.execute({ action: 'removeReaction', messageId: '333:888', emoji: '👍' })
+    expect(remove).toHaveBeenCalledWith(
+      `/channels/333/messages/888/reactions/${encodeURIComponent('👍')}/@me`,
+    )
+    await expect(
+      sdk.execute({ action: 'joinThread', groupId: '999', threadId: '555' }),
+    ).rejects.toMatchObject({ status: 404 })
+  } finally {
+    await sdk.close()
+  }
+})
+
 it('configures Gateway intents, upserts the scoped /asa command and maps a thread interaction', async () => {
   const token = randomUUID()
   const login = vi.spyOn(Client.prototype, 'login').mockResolvedValue(token)
@@ -19,6 +98,8 @@ it('configures Gateway intents, upserts the scoped /asa command and maps a threa
     reconnecting: vi.fn(),
     failed: vi.fn(),
     message: vi.fn(),
+    notice: vi.fn(),
+    invalidNotice: vi.fn(),
     component: vi.fn(),
     interactionError: vi.fn(),
     command: vi.fn(async (command) => {
