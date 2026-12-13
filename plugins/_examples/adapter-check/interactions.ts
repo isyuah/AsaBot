@@ -9,19 +9,48 @@ function outcome(result: UiResult<unknown>) {
 }
 
 export function registerInteractions(scope: FilteredContext) {
+  const confirmations = new Map<string, { started: number; sent?: number }>()
+  scope.on('bot.message.sent', (event) => {
+    if (!event.eventId) return
+    const timing = confirmations.get(event.eventId)
+    if (!timing || timing.sent !== undefined) return
+    timing.sent = event.time
+    console.log(
+      event.platform,
+      'test button',
+      event.eventId,
+      `平台确认发送耗时 ${event.time - timing.started} ms`,
+    )
+  })
+
   scope.command('test button').action(async ({ session, signal }) => {
-    if (isTelegramSession(session) && session.raw.sender_chat)
+    const telegram = isTelegramSession(session)
+    if (telegram && session.raw.sender_chat)
       return '当前以聊天身份发言，请切换为个人身份后重新发送 /test button。'
-    const started = Date.now()
-    const result = await session.ui.confirm({
-      title: '确认本次验收？',
-      prompt: '请发起人在 30 秒内选择，或在原会话回复“是”或“否”。',
-      timeout: '30s',
-      signal,
-    })
-    console.log(session.platform, 'test button', result.status, `${Date.now() - started} ms`)
-    if (result.status === 'expired') return '30 秒内未收到有效确认，请重新发送 /test button。'
-    return outcome(result)
+    const seconds = telegram ? 120 : 30
+    const timing: { started: number; sent?: number } = { started: Date.now() }
+    confirmations.set(session.id, timing)
+    const label = `${session.platform} test button ${session.id}`
+    console.log(label, `命令入站约 ${timing.started - session.time} ms`)
+    try {
+      const result = await session.ui.confirm({
+        title: '确认本次验收？',
+        prompt: `请发起人在 ${seconds} 秒内选择，或在原会话回复“是”或“否”。`,
+        timeout: seconds * 1000,
+        signal,
+      })
+      const ended = Date.now()
+      console.log(
+        label,
+        result.status,
+        `总耗时 ${ended - timing.started} ms`,
+        timing.sent === undefined ? '尚未收到发送回执' : `回执后等待 ${ended - timing.sent} ms`,
+      )
+      if (result.status === 'expired') return `${seconds} 秒内未收到有效确认，请重新发送 /test button。`
+      return outcome(result)
+    } finally {
+      confirmations.delete(session.id)
+    }
   })
   scope
     .command('test select')

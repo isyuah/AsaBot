@@ -70,7 +70,7 @@ export default definePlugin({
 
 验收进程使用 `config/adapter-check/` 保存独立数据，接管测试机器人的 Telegram 长轮询。Discord 使用 Gateway 接收交互时，在指定服务器注册或更新 `/asa`。配置外部交互地址时，在开启 Message Content 的测试频道直接发送普通文字命令。启动时会向测试频道发送一个小附件，通过 Gateway 接收后比对两种读取结果并删除测试消息。使用 `/asa` 时在 `command` 里填 `test media` 并附加文件，也可以回复附件发 `/test reply`。按 `Ctrl+C` 结束进程。
 
-在 Telegram 群用个人身份发送 `/test button`，在 Discord 频道用普通消息发送 `!test button`。请发起人在 30 秒内点击按钮或在原会话回复“是”“否”。终端显示交互状态和耗时。
+在 Telegram 群用个人身份发送 `/test button`，在 Discord 频道用普通消息发送 `!test button`。发起人可点击按钮或在原会话回复“是”“否”。从开始发出确认提示起，Telegram 等待 120 秒，Discord 等待 30 秒。终端按事件 ID 记录命令入站估算耗时、平台确认发送耗时、回执后等待时间及交互结果。Telegram 的消息时间精确到秒，平台回执表示 API 已接受消息，客户端实际显示时间由设备端确认。
 
 ## 插件作者需要遵守的规则
 
