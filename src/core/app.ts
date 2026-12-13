@@ -38,6 +38,7 @@ import type { InteractionDispatchResult, InteractionInput } from './interaction/
 import { logger as defaultLogger } from './logger.ts'
 import type { Sendable } from './message/index.ts'
 import { lowerMessage } from './message/lower.ts'
+import { BusinessEventBus } from './plugin/business-events.ts'
 import { pluginExecution } from './plugin/execution.ts'
 import { PluginManager } from './plugin/manager.ts'
 import type { PackageOptions } from './plugin/packages.ts'
@@ -97,6 +98,7 @@ export class App implements AdapterHost {
   readonly outgoing: OutgoingHooks
   readonly apiInterceptors = new ApiInterceptors()
   readonly tasks: TaskService
+  readonly businessEvents: BusinessEventBus
   readonly sessionServices: SessionServices
   readonly events: CoreEvents
   readonly connections: Connections
@@ -157,6 +159,7 @@ export class App implements AdapterHost {
         ...(input.target.type === 'group' ? { groupId: input.target.id } : {}),
       })
     this.tasks = new TaskService(this.storage, config, logger)
+    this.businessEvents = new BusinessEventBus(this, this.shutdown.signal)
     this.plugins = new PluginManager(this, options.configPath, options.packages)
     this.dispatcher.interactions.setPluginSignalResolver((owner) => this.plugins.lifecycleSignal(owner))
     this.dispatcher.interactions.setEnabledFilter((owner, target) => {

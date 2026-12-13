@@ -468,6 +468,12 @@ ctx.interceptApi(async (call, next) => {
 }, { priority: 10 })
 ```
 
+### 插件间业务事件
+
+从 `@asabot/core` 导入 `defineBusinessEvent` 和 `z`。用 `defineBusinessEvent('signup.completed.v1', z.object({ seats: z.number().int().positive() }))` 声明契约。`signup` 插件调用 `await ctx.events.emit(completed, { seats: 2 })`，其他插件通过 `ctx.events.on(completed, (event, signal) => …)` 订阅。返回的注销函数可重复调用。`report.results` 按注册顺序列出各订阅插件、耗时和状态。
+
+消息处理期间自动继承操作者和会话。后台发布可传第三个参数 `{ target }`，目标需包含机器人账号。订阅可选 `{ scope: 'target' | 'global' | 'all', timeout: '5s' }`，默认接收两种作用域。事件数据使用只读 JSON，字段与两端 schema 必须一致。
+
 ### 存储与定时任务
 
 `ctx.store.set('key', value, { ttl: '1h' })` 保存可 JSON 序列化的值，`ctx.store.get<T>('key')` 读取，另有 `delete(key)` 和 `keys(prefix?)`。每个插件有独立命名空间。

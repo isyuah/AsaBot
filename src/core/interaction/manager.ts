@@ -3,6 +3,7 @@ import type { Logger } from 'pino'
 import type { Config } from '../config/schema.ts'
 import type { ActivityTracker } from '../dispatch/activity.ts'
 import { scheduleTimeout } from '../dispatch/timer.ts'
+import { dispatchContext } from '../dispatch/trace.ts'
 import type { Session } from '../event/types.ts'
 import { pluginExecution } from '../plugin/execution.ts'
 import type { Target } from '../target.ts'
@@ -45,6 +46,7 @@ interface ActiveInteraction {
   waiting: boolean
   claimed: boolean
   respondent?: string
+  context?: ReturnType<typeof dispatchContext.getStore>
   endsAt: number
   controller: AbortController
   wait?: InteractionWaitHooks
@@ -234,6 +236,7 @@ export class InteractionManager implements InteractionRuntime {
       pendingInputs: [],
       waiting: false,
       claimed: false,
+      context: dispatchContext.getStore(),
       endsAt: Date.now() + timeout,
       controller,
       ...(wait === undefined ? {} : { wait }),
@@ -549,6 +552,7 @@ export class InteractionManager implements InteractionRuntime {
     }
     entry.claimed = true
     entry.respondent = input.actor.userId
+    if (entry.context) entry.context.actor = input.actor
     entry.updateFromInput = input.updateView
     this.resumeInput(entry)
     const waiter = entry.nextWaiters.shift()

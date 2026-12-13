@@ -228,6 +228,20 @@ ctx.db.prepare('INSERT OR REPLACE INTO p_scores_best (user_id, score) VALUES (?,
 
 KV 读取时惰性删除过期项。迁移按插件记录版本，只执行新增步骤；通过 `ctx.db.exec` 直接建的表，在清除插件数据时不会被自动删除。
 
+### 订阅业务事件
+
+在 `setup` 中注册订阅，框架在插件激活后投递事件。定义中的名称以发布插件名开头，以 `.v1` 等主版本结尾。事件定义适合放在独立模块，供多个插件引用。
+
+```ts
+const completed = defineBusinessEvent('signup.completed.v1', z.object({ activityId: z.string() }))
+ctx.events.on(completed, async (event, signal) => {
+  signal.throwIfAborted()
+  if (event.target) await ctx.send(event.target, `已报名 ${event.data.activityId}`)
+}, { scope: 'target', timeout: '5s' })
+```
+
+发布插件在保存报名记录后调用 `await ctx.events.emit(completed, { activityId })`。各订阅并行执行，逐项检查 `results` 中的 `handled`、`failed`、`timeout`、`cancelled` 和 `skipped`。跨重启的提醒应按业务 ID 登记持久任务，并在启动时从已保存记录对账。
+
 ### 定时与持久任务
 
 ```ts

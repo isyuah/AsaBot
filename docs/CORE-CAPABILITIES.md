@@ -217,6 +217,10 @@ const dispose = ctx.events.on(signupCompleted, async (event, signal) => {
 3. 在 `src/core/plugin/inference.test-d.ts` 验证名称和字段推导，通过独立编译失败夹具验证错误载荷、遗漏字段和无效监听器类型。准备两个独立包的测试夹具，验证导入契约时没有执行插件入口，物理路径不同的同名同版定义能互通。大版本升级通过新名称显式区分。
 4. 集成测试覆盖反向加载顺序、无订阅、同名不同版本、作用域过滤、并行监听器一成一败、超时、嵌套循环、重载后仅一次调用、失败的 `setup`、注销与发射并发。使用 `createTestApp` 断言 `whenIdle()` 后产生的消息及报告均属于正确插件和原会话。
 
+### 已落地契约
+
+`ctx.events.on` 默认 `scope: 'all'`，也可指定 `global` 或 `target`。按注册顺序返回 `report.results`。订阅者使用本插件身份和生命周期，错误报告保留状态与脱敏分类，事件链最多 16 层。`test/business-events.integration.test.ts` 覆盖同名独立契约、超时取消、失败隔离、作用域和递归。
+
 ## 5. 持久化周期任务
 
 ### 公开接口

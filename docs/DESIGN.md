@@ -1462,6 +1462,8 @@ type HttpInit = RequestInit & { timeout?: Duration; proxy?: boolean | string; ma
 
 ## 已知限制
 
+- 业务事件在单个 App 内投递，重启后由插件从持久业务记录对账。监听器超时与取消通过 `AbortSignal` 协作，执行外部副作用前应检查信号。
+
 - 交互实例、游标和选票驻留内存。插件重载与进程重启会使旧操作失效。平台不支持编辑时，原卡片可能仍可见，由核心拒绝过期操作。企微表单卡片限三个布尔或单选字段，其他字段走文字问答。
 
 ### 跨平台交互组件
@@ -1515,6 +1517,12 @@ type HttpInit = RequestInit & { timeout?: Duration; proxy?: boolean | string; ma
 - OneBot 11 接受受限的 Base64 和公网 HTTP(S) 来源，平台文件标识经 `get_image` 解析；本地路径不作为入站下载来源。飞书按消息 ID、资源 key 及资源类型调用媒体下载端点。企业微信按消息句柄读取并解密，句柄有效期 5 分钟。微信 ClawBot 使用连接内媒体句柄，可读取原格式或将 SILK 语音转成 WAV。
 - `BotCapabilities.actions` 用 `media.read` 和 `media.wav` 声明能力。内置适配器通过 `SessionInit.mediaReader` 提供来源读取器，通过可选 `mediaMessageResolver` 提供可取消的引用消息解析。第三方驱动可按平台支持程度实现这两个入口。
 - `MediaError.code` 为 `UNSUPPORTED`、`INVALID_REF`、`EXPIRED`、`UNAVAILABLE`、`TOO_LARGE`、`TIMEOUT`、`DECODE_FAILED` 和 `DOWNLOAD_FAILED`。错误消息不包含来源 URL、令牌或加密密钥。取消沿用原 `AbortSignal.reason`，不包装成下载错误。
+
+## 插件业务事件
+
+每个 App 持有一个按完整名称索引的 `BusinessEventBus`。`Context.events` 绑定插件名称及当前实例的生命周期信号，只有激活的实例可发布或接收。发布时校验名称归属和纯 JSON 载荷，订阅端用自己的 schema 再次验证，数据深度冻结。自动继承平台事件的目标和操作者，针对完整目标分别校验发布端和订阅端的机器人及群开关。后台无目标时发布应用级事件。
+
+独立订阅并行运行，注销、卸载、超时、调用方中止会取消对应分支。`AsyncLocalStorage` 沿每条分支传递事件父子关系，拒绝祖先同名及超过 16 层的递归。`DispatchTrace.businessEvents` 仅保存事件名称、来源、ID 和有序处理报告。
 
 ## 渐进式回复
 

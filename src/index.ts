@@ -196,6 +196,17 @@ export {
 } from './core/message/index.ts'
 export type { Permission, Rule } from './core/permission.ts'
 export { perm } from './core/permission.ts'
+export {
+  type BusinessEvent,
+  type BusinessEventDefinition,
+  BusinessEventError,
+  type BusinessEventOptions,
+  type BusinessEventReport,
+  type BusinessEventResult,
+  type BusinessEvents,
+  type BusinessSubscriptionOptions,
+  defineBusinessEvent,
+} from './core/plugin/business-event.ts'
 export { Context, type FilteredContext } from './core/plugin/context.ts'
 export type {
   PluginCredentialFilter,

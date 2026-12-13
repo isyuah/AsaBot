@@ -139,7 +139,7 @@ export class Dispatcher implements SessionServices, CommandRegistration {
   private readonly disposers = new Map<CommandDefinition, Disposer>()
   private readonly signalRegistrations = new Map<AbortSignal, SignalRegistrations>()
   private readonly limiter = new RateLimiter()
-  private readonly activity = new ActivityTracker()
+  readonly activity = new ActivityTracker()
   private readonly prompts: PromptManager
   readonly interactions: InteractionManager
   private readonly warnedOverrideIssues = new Set<string>()
@@ -398,31 +398,45 @@ export class Dispatcher implements SessionServices, CommandRegistration {
     const active = { value: true }
     this.activeTraces.set(event.id, trace)
     const started = performance.now()
-    await dispatchContext.run({ eventId: event.id, trace, active }, async () => {
-      try {
-        await this.dispatchEvent(event)
-      } finally {
-        active.value = false
-        trace.duration = performance.now() - started
+    const userId = ('operatorId' in event ? event.operatorId : undefined) ?? trace.userId
+    const group = 'groupId' in event ? event.groupId : undefined
+    const bot = { platform: event.platform, selfId: event.selfId }
+    const target =
+      event.kind === 'message'
+        ? event.target
+        : group
+          ? { ...bot, type: 'group' as const, id: group }
+          : trace.userId
+            ? { ...bot, type: 'private' as const, id: trace.userId }
+            : undefined
+    await dispatchContext.run(
+      { eventId: event.id, trace, active, target, actor: userId ? { ...bot, userId } : undefined },
+      async () => {
         try {
-          await dispatchContext.run(undefined, () =>
-            this.dispatch({
-              id: randomUUID(),
-              platform: event.platform,
-              selfId: event.selfId,
-              time: Date.now(),
-              kind: 'internal',
-              name: 'dispatch.trace',
-              raw: undefined,
-              bot: event.bot,
-              trace,
-            }),
-          )
+          await this.dispatchEvent(event)
         } finally {
-          this.activeTraces.delete(event.id)
+          active.value = false
+          trace.duration = performance.now() - started
+          try {
+            await dispatchContext.run(undefined, () =>
+              this.dispatch({
+                id: randomUUID(),
+                platform: event.platform,
+                selfId: event.selfId,
+                time: Date.now(),
+                kind: 'internal',
+                name: 'dispatch.trace',
+                raw: undefined,
+                bot: event.bot,
+                trace,
+              }),
+            )
+          } finally {
+            this.activeTraces.delete(event.id)
+          }
         }
-      }
-    })
+      },
+    )
   }
 
   private async dispatchEvent(event: DispatchEvent): Promise<void> {
@@ -984,7 +998,7 @@ export class Dispatcher implements SessionServices, CommandRegistration {
       if (signal.aborted) onAbort()
     })
     const current = dispatchContext.getStore()
-    const handlerContext = current ? { ...current, plugin: scope.owner, parent: current } : undefined
+    const handlerContext = current ? { ...current, plugin: scope.owner, parent: current, signal } : undefined
     const logError = (error: unknown): void => {
       const delivery = error instanceof DeliveryError ? error : undefined
       this.logger[

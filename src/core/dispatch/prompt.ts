@@ -138,6 +138,8 @@ export class PromptManager {
           context.eventId = current.eventId
           context.trace = current.trace
           context.active = current.active
+          context.target = current.target
+          context.actor = current.actor
         }
       }
       waiter.finish(session)
