@@ -1462,6 +1462,9 @@ type HttpInit = RequestInit & { timeout?: Duration; proxy?: boolean | string; ma
 
 ## Telegram 与 Discord
 
+- Telegram 在发卡和更新请求发出前登记随机按钮键，收到响应后按消息键保存。请求期间收到的点击由交互管理器在确认原消息 ID 后处理。回调缺少话题字段时使用发卡时的话题，显式返回的话题仍需匹配。
+- Discord 连接时读取当前应用的交互投递方式。配置了外部 HTTP 地址时，连接报告提示，跳过 `/asa` 注册，`session.ui` 使用文字交互。查询失败时记录提示并沿用 Gateway 模式。
+
 - Telegram 的 `channel_post` 和普通消息共用游标与消息转换。频道按群聊目标路由，优先使用 `sender_chat` 标识发帖方，缺少发帖身份时使用频道本身。默认按机器人账号和已发送的复合消息键过滤自身回显。`allowedUpdates` 的可选值、默认订阅清单与插件通知类型由同一份更新定义生成，长轮询显式发送订阅列表。
 - 消息编辑按平台通知分发，只有新消息进入命令和对话处理链。平台通知通过 `notice.telegram` 和 `notice.discord` 分层订阅，适配器入口导出类型守卫，插件按 `platformType` 收窄数据。Discord 按 Gateway 事件解析部分更新和批量删除，服务器级事件保留 `guildId`，频道级事件按频道或线程父频道应用群作用域。
 - 两种驱动各自使用一条出站连接，配置归属 `connections`，通过 `writeOnly` 标记 Bot Token。插件通过 `session.target` 保存平台、账号、聊天和话题，消息 ID 是适配器生成的不透明字符串。业务事件和周期任务使用完整目标，执行时仍受机器人作用域约束。

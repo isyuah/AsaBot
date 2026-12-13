@@ -1,4 +1,5 @@
 import type { FilteredContext, UiResult } from '@asabot/core'
+import { isTelegramSession } from '@asabot/core/telegram'
 
 const options = ['春', '夏', '秋', '冬'].map((value) => ({ id: value, label: value, value }))
 
@@ -8,15 +9,20 @@ function outcome(result: UiResult<unknown>) {
 }
 
 export function registerInteractions(scope: FilteredContext) {
-  scope.command('test button').action(async ({ session, signal }) =>
-    outcome(
-      await session.ui.confirm({
-        title: '确认本次验收？',
-        timeout: '30s',
-        signal,
-      }),
-    ),
-  )
+  scope.command('test button').action(async ({ session, signal }) => {
+    if (isTelegramSession(session) && session.raw.sender_chat)
+      return '当前以聊天身份发言，请切换为个人身份后重新发送 /test button。'
+    const started = Date.now()
+    const result = await session.ui.confirm({
+      title: '确认本次验收？',
+      prompt: '请发起人在 30 秒内选择，或在原会话回复“是”或“否”。',
+      timeout: '30s',
+      signal,
+    })
+    console.log(session.platform, 'test button', result.status, `${Date.now() - started} ms`)
+    if (result.status === 'expired') return '30 秒内未收到有效确认，请重新发送 /test button。'
+    return outcome(result)
+  })
   scope
     .command('test select')
     .action(async ({ session, signal }) =>

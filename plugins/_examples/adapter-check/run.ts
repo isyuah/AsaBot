@@ -8,6 +8,7 @@ import {
   createApp,
   MediaError,
   seg,
+  supports,
   z,
 } from '@asabot/core'
 import plugin from './index.ts'
@@ -231,7 +232,7 @@ async function main() {
     dataDir: join(process.cwd(), 'config', 'adapter-check'),
     log: { level: 'warn' },
     pluginLoader: { dirs: [], hotReload: false },
-    command: { suggest: 'off' },
+    command: { prefixes: ['/', '!'], suggest: 'off' },
     dispatch: { ignoreSelf: false },
     connections,
     plugins: {
@@ -249,14 +250,26 @@ async function main() {
   app.events.on('dispatch.trace', ({ trace }) => {
     for (const step of trace.steps) {
       if (step.plugin === plugin.name && step.stage === 'command')
-        console.log(trace.platform, step.command, step.outcome, `发送 ${trace.sent.length} 条`)
+        console.log(
+          trace.platform,
+          step.command,
+          step.outcome,
+          `发送 ${trace.sent.length} 条`,
+          `${step.duration} ms`,
+        )
     }
   })
   let check: Promise<void> | undefined
   app.events.on('bot.online', ({ bot }) => {
     const target = groups.find((g) => g.platform === bot.platform && g.selfId === bot.selfId)
     if (!target) return
-    console.log(bot.platform, '已上线，发送 /test ping 开始验收。')
+    console.log(
+      bot.platform,
+      bot.platform === 'discord'
+        ? '已上线，发送 !test ping 开始验收。'
+        : '已上线，发送 /test ping 开始验收。',
+      supports(bot, 'interaction.cards') ? '原生交互' : '文字交互',
+    )
     if (bot.platform === 'discord' && !check) {
       check = attachment(app, bot, target.groupId).catch((error: unknown) => {
         console.error('FAIL Discord 附件发送或清理', error instanceof Error ? error.name : 'unknown')

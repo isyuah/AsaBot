@@ -68,7 +68,9 @@ export default definePlugin({
 
 在仓库根目录运行 `node --env-file-if-exists=.env.local plugins/_examples/adapter-check/run.ts`。Telegram 读取 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_BOT_ID` 和 `TELEGRAM_GROUP_ID`，可从原群的迁移通知定位新群。Discord 读取 `DISCORD_BOT_TOKEN`、`DISCORD_BOT_ID`、`DISCORD_GUILD_ID` 和可选的 `DISCORD_CHANNEL_ID`，默认选服务器中按位置排序的第一个文字频道。可以只设置其中一个平台。请使用专用测试机器人、群和服务器。
 
-验收进程使用 `config/adapter-check/` 保存独立数据，接管测试机器人的 Telegram 长轮询，并在指定 Discord 服务器注册或更新 `/asa`。启动时会向测试频道发送一个小附件，通过 Gateway 接收后比对两种读取结果并删除测试消息。使用 `/asa` 时在 `command` 里填 `test media` 并附加文件，也可以回复附件发 `/test reply`。按 `Ctrl+C` 结束进程。
+验收进程使用 `config/adapter-check/` 保存独立数据，接管测试机器人的 Telegram 长轮询。Discord 使用 Gateway 接收交互时，在指定服务器注册或更新 `/asa`。配置外部交互地址时，在开启 Message Content 的测试频道直接发送普通文字命令。启动时会向测试频道发送一个小附件，通过 Gateway 接收后比对两种读取结果并删除测试消息。使用 `/asa` 时在 `command` 里填 `test media` 并附加文件，也可以回复附件发 `/test reply`。按 `Ctrl+C` 结束进程。
+
+在 Telegram 群用个人身份发送 `/test button`，在 Discord 频道用普通消息发送 `!test button`。请发起人在 30 秒内点击按钮或在原会话回复“是”“否”。终端显示交互状态和耗时。
 
 ## 插件作者需要遵守的规则
 
