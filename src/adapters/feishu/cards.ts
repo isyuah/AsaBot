@@ -151,6 +151,7 @@ export const feishu = {
       placeholder?: string
       required?: boolean
       multiple?: boolean
+      defaultValue?: string
       value?: Record<string, unknown>
     } = {},
   ): FeishuElement {
@@ -160,6 +161,7 @@ export const feishu = {
       options: choices.map((choice) => ({ text: text(choice.label), value: choice.value })),
       ...(options.placeholder ? { placeholder: text(options.placeholder) } : {}),
       ...(options.required === undefined ? {} : { required: options.required }),
+      ...(options.defaultValue === undefined ? {} : { initial_option: options.defaultValue }),
       behaviors: [{ type: 'callback', value: options.value ?? {} }],
     }
   },

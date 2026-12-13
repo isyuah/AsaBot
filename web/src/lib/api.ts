@@ -21,6 +21,7 @@ import type {
   PackageSearchItem,
   PackageSort,
   PlaygroundEventRequest,
+  PlaygroundInteractionRequest,
   PlaygroundRequest,
   PlaygroundResult,
   PluginCatalogEntry,
@@ -240,6 +241,8 @@ export const api = {
   playground: (input: PlaygroundRequest) => request<PlaygroundResult>('POST', '/playground', input),
   playgroundEvent: (input: PlaygroundEventRequest) =>
     request<PlaygroundResult>('POST', '/playground/event', input),
+  playgroundInteraction: (input: PlaygroundInteractionRequest) =>
+    request<PlaygroundResult>('POST', '/playground/interaction', input),
 
   /** A plugin's own panel routes (ctx.panel.route), mounted at /api/panel/ext/<name>. */
   ext: <T>(plugin: string, method: string, path: string, body?: unknown) =>

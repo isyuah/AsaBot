@@ -6,6 +6,7 @@ import type { Bot, BotCapabilities, MessageTarget, MessageThread, SendResult } f
 import type { ApiCall } from './dispatch/api.ts'
 import type { AnyEvent, SessionServices } from './event/index.ts'
 import type { ActorIdentity } from './identity.ts'
+import type { InteractionDispatchResult, InteractionInput } from './interaction/types.ts'
 import type { Message, Sendable } from './message/index.ts'
 import type { KVStore } from './storage/index.ts'
 
@@ -78,6 +79,7 @@ export interface AdapterHost {
   isBotAdmin(actor: ActorIdentity): boolean
   prepareOutgoing(input: OutgoingMessage): Promise<PreparedOutgoing>
   canProgressOutgoing?(input: OutgoingMessage): boolean
+  interaction?(input: InteractionInput): InteractionDispatchResult
   invokeApi(call: ApiCall, execute: (args: unknown[]) => Promise<unknown>): Promise<unknown>
 }
 

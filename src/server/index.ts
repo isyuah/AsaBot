@@ -40,6 +40,7 @@ import {
   packageNameSchema,
   packageUninstallSchema,
   playgroundEventSchema,
+  playgroundInteractionSchema,
   playgroundSchema,
   pluginCredentialInput,
   purgeSchema,
@@ -993,6 +994,11 @@ export class HttpServer implements ServerService {
     panel.post('/playground/event', async (c) =>
       c.json(await this.playground.event(await body(c, playgroundEventSchema, 2 * 1024 * 1024))),
     )
+    panel.post('/playground/interaction', async (c) => {
+      const result = await this.playground.interaction(await body(c, playgroundInteractionSchema))
+      if (!result) throw new HttpError(404, 'NOT_FOUND', '交互已结束或会话已切换')
+      return c.json(result)
+    })
     panel.get('/ws', () => {
       throw new HttpError(400, 'BAD_REQUEST', 'WebSocket upgrade required')
     })

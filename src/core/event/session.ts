@@ -1,15 +1,24 @@
 import { type Bot, type MessageThread, type SendResult, sendTo } from '../bot.ts'
 import { DeliveryAttempt } from '../delivery.ts'
+import { createSessionUi } from '../interaction/session.ts'
+import type { InteractionProvider } from '../interaction/types.ts'
 import type { Message, Sendable } from '../message/index.ts'
 import { isSegment, normalizeSendable, plainText, seg } from '../message/index.ts'
 import { createSessionMedia, type MediaMessageResolver, type MediaSourceReader } from '../message/media.ts'
 import { formatTarget } from '../target.ts'
+import { abortable } from '../utils/abort.ts'
 import type { LruSet } from '../utils/lru.ts'
 import { createProgress, type ProgressProvider, streamProgress } from './progress.ts'
 import type { DialogueOptions, PromptOptions, Session, SessionServices } from './types.ts'
 
 type Wait = (text?: Sendable, options?: PromptOptions) => Promise<Session | null>
 type RunDialogue = <T>(work: (wait: Wait) => Promise<T>) => Promise<T>
+
+const interactionProviders = new WeakMap<Session, InteractionProvider | undefined>()
+
+export function interactionProviderFor(session: Session): InteractionProvider | undefined {
+  return interactionProviders.get(session)
+}
 
 export function dialogueMethods(run: RunDialogue): Pick<Session, 'prompt' | 'confirm' | 'choose'> {
   const prompt = (text?: Sendable, options: PromptOptions = {}): Promise<Session | null> =>
@@ -20,7 +29,7 @@ export function dialogueMethods(run: RunDialogue): Pick<Session, 'prompt' | 'con
         const reply = await wait(next, options)
         if (reply === null || options.validate === undefined) return reply
         if (/^(?:取消|cancel)$/i.test(reply.text.trim())) return null
-        const result = await options.validate(reply)
+        const result = await abortable(Promise.resolve(options.validate(reply)), options.signal)
         if (result === true) return reply
         if (retries-- <= 0) return null
         next = result
@@ -130,7 +139,9 @@ interface SessionFields {
 }
 
 export type SessionInit = SessionFields &
-  ({ messageType: 'private'; groupId?: undefined } | { messageType: 'group'; groupId: string })
+  ({ messageType: 'private'; groupId?: undefined } | { messageType: 'group'; groupId: string }) & {
+    interactionProvider?: InteractionProvider
+  }
 
 /** 根据适配器提供的消息字段和对话服务构建 Session。 */
 export function createSession(init: SessionInit, services: SessionServices): Session {
@@ -162,7 +173,8 @@ export function createSession(init: SessionInit, services: SessionServices): Ses
     },
     init.mediaReader,
   )
-  const session: Session = {
+  let session: Session
+  session = {
     id: init.id,
     platform: init.platform,
     selfId: init.selfId,
@@ -180,6 +192,13 @@ export function createSession(init: SessionInit, services: SessionServices): Ses
     target,
     message: init.message,
     media,
+    ui: createSessionUi(
+      () => session,
+      services.interactions,
+      init.interactionProvider,
+      'core',
+      new AbortController().signal,
+    ),
     progress: (initial, options) => createProgress(session, init.progressProvider, initial, options),
     stream: (deltas, options) => streamProgress(session, deltas, options),
     text: plainText(init.message),
@@ -207,5 +226,6 @@ export function createSession(init: SessionInit, services: SessionServices): Ses
     },
     ...dialogueMethods((work) => work((text, options) => services.prompt(session, text, options))),
   }
+  interactionProviders.set(session, init.interactionProvider)
   return session
 }

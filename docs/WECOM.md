@@ -46,6 +46,8 @@ AsaBot 内置 `wecom` 适配器，使用企业微信 **智能机器人 → API �
 
 ## 插件示例
 
+`session.ui` 可使用按钮卡片、投票卡片和多项选择卡片。仅含单选和布尔字段且最多三项的表单可以使用模板卡片，含自由文本或数字字段的表单使用文字流程。回调凭任务标识和动作键关联原实例，优先在回调的更新窗口内提交新视图。
+
 ```ts
 import { definePlugin, isSegment } from '@asabot/core'
 import { isWecomBot, isWecomCardAction, isWecomEnterChat, isWecomFeedback, isWecomSession, wecom } from '@asabot/core/wecom'

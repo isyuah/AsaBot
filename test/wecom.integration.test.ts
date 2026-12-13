@@ -165,6 +165,121 @@ function event(reqId: string, data: Record<string, unknown>, group = false) {
 }
 
 describe('WeCom built-in adapter', () => {
+  it('routes an interactive card click through the originating WeCom session', async () => {
+    let selected: unknown
+    const plugin = definePlugin({
+      name: 'wecom-ui-test',
+      defaultOnNewBots: true,
+      setup(ctx) {
+        ctx.on('message', async (session) => {
+          if (session.text !== '选择') return
+          selected = await session.ui.select({
+            title: '选择时段',
+            options: [
+              { id: 'am', label: '上午', value: 9 },
+              { id: 'pm', label: '下午', value: 14 },
+            ],
+          })
+        })
+      },
+    })
+    const t = await fixture({ plugin })
+    t.app.plugins.setBotEnabled('wecom-ui-test', { platform: 'wecom', selfId: 'bot-primary' }, true)
+    const transport = t.pickTransport()
+    transport.events.ready()
+    try {
+      transport.events.message(message('bot-primary', 'ui-start', text('选择')))
+      await vi.waitFor(() => expect(transport.send).toHaveBeenCalledTimes(1))
+      const body = transport.send.mock.calls[0]?.[1]
+      if (body?.msgtype !== 'template_card') throw new Error('Missing WeCom interaction card')
+      const card = body.template_card
+      const taskId = card.task_id
+      const key = card.button_list?.[0]?.key
+      if (!taskId || !key) throw new Error('WeCom interaction card is missing its callback data')
+      await transport.events.event(
+        event('ui-submit', {
+          eventtype: 'template_card_event',
+          template_card_event: {
+            card_type: 'button_interaction',
+            event_key: key,
+            task_id: taskId,
+          },
+        }),
+      )
+      await t.app.whenIdle()
+      expect(selected).toMatchObject({
+        status: 'submitted',
+        value: 9,
+        actor: { platform: 'wecom', selfId: 'bot-primary', userId },
+      })
+      expect(transport.reply.mock.calls.at(-1)?.[1]).toMatchObject({ response_type: 'update_template_card' })
+    } finally {
+      await t.app.stop()
+    }
+  })
+
+  it('submits a supported WeCom native select field from its template-card event', async () => {
+    let submitted: unknown
+    const plugin = definePlugin({
+      name: 'wecom-form-ui-test',
+      defaultOnNewBots: true,
+      setup(ctx) {
+        ctx.on('message', async (session) => {
+          if (session.text !== 'form') return
+          submitted = await session.ui.form({
+            title: '报名',
+            fields: {
+              slot: {
+                type: 'select',
+                label: '时段',
+                required: true,
+                options: [
+                  { id: 'am', label: '上午', value: 9 },
+                  { id: 'pm', label: '下午', value: 14 },
+                ],
+              },
+            },
+          })
+        })
+      },
+    })
+    const t = await fixture({ plugin })
+    t.app.plugins.setBotEnabled('wecom-form-ui-test', { platform: 'wecom', selfId: 'bot-primary' }, true)
+    const transport = t.pickTransport()
+    transport.events.ready()
+    try {
+      transport.events.message(message('bot-primary', 'ui-form-start', text('form')))
+      await vi.waitFor(() => expect(transport.send).toHaveBeenCalledTimes(1))
+      const outgoing = transport.send.mock.calls[0]?.[1]
+      if (outgoing?.msgtype !== 'template_card') throw new Error('Missing WeCom form card')
+      const taskId = outgoing.template_card.task_id
+      const submitKey = outgoing.template_card.submit_button?.key
+      if (!taskId || !submitKey) throw new Error('WeCom form card is missing its submit action')
+      await transport.events.event(
+        event('ui-form-submit', {
+          eventtype: 'template_card_event',
+          template_card_event: {
+            card_type: 'multiple_interaction',
+            event_key: submitKey,
+            task_id: taskId,
+            selected_items: {
+              selected_item: [{ question_key: 'slot', option_ids: { option_id: ['pm'] } }],
+            },
+          },
+        }),
+      )
+      await t.app.whenIdle()
+      expect(submitted).toMatchObject({
+        status: 'submitted',
+        value: { slot: 14 },
+        actor: { userId },
+      })
+      expect(transport.reply.mock.calls.at(-1)?.[1]).toMatchObject({ response_type: 'update_template_card' })
+    } finally {
+      await t.app.stop()
+    }
+  })
+
   it('uses the incoming callback stream for progress and its final frame', async () => {
     const plugin = definePlugin({
       name: 'wecom-progress-test',

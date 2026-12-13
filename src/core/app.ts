@@ -34,6 +34,7 @@ import type {
   SessionServices,
 } from './event/index.ts'
 import type { ActorIdentity } from './identity.ts'
+import type { InteractionDispatchResult, InteractionInput } from './interaction/types.ts'
 import { logger as defaultLogger } from './logger.ts'
 import type { Sendable } from './message/index.ts'
 import { lowerMessage } from './message/lower.ts'
@@ -157,6 +158,15 @@ export class App implements AdapterHost {
       })
     this.tasks = new TaskService(this.storage, config, logger)
     this.plugins = new PluginManager(this, options.configPath, options.packages)
+    this.dispatcher.interactions.setPluginSignalResolver((owner) => this.plugins.lifecycleSignal(owner))
+    this.dispatcher.interactions.setEnabledFilter((owner, target) => {
+      if (!target.selfId) return false
+      return this.plugins.isEnabledFor(owner, {
+        platform: target.platform,
+        selfId: target.selfId,
+        ...(target.type === 'group' ? { groupId: target.id } : {}),
+      })
+    })
     this.dispatcher.accessFilter = (event) => this.storage.allows(event)
     this.dispatcher.isEnabledFor = (owner, event) => this.plugins.isEnabledFor(owner, event)
     this.dispatcher.isCommandEnabledFor = (path, groupKey) =>
@@ -334,6 +344,17 @@ export class App implements AdapterHost {
 
   canProgressOutgoing(input: OutgoingMessage): boolean {
     return this.outgoing.canProgress(input)
+  }
+
+  interaction(input: InteractionInput): InteractionDispatchResult {
+    if (
+      !this.storage.allows({
+        ...input.actor,
+        groupId: input.target.type === 'group' ? input.target.id : undefined,
+      })
+    )
+      return 'stale'
+    return this.dispatcher.interactions.handle(input)
   }
 
   async prepareOutgoing(input: OutgoingMessage): Promise<PreparedOutgoing> {

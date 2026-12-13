@@ -31,6 +31,8 @@
 
 ## 插件 API
 
+`session.ui` 在私聊中使用文字交互。选择可回复编号，分页可回复 `n` 和 `p`，表单在逐项填写后确认，回复“取消”结束当前等待。
+
 ```ts
 import { isSegment } from '@asabot/core'
 import { isWeixinClawBot } from '@asabot/core/weixin-clawbot'

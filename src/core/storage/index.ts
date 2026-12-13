@@ -2,7 +2,6 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { Logger } from 'pino'
-import type { DispatchEvent } from '../dispatch/types.ts'
 import { parseDuration } from '../utils/duration.ts'
 import { CredentialStore } from './credentials.ts'
 
@@ -366,7 +365,7 @@ export class Storage {
     }
   }
 
-  allows(event: DispatchEvent): boolean {
+  allows(event: { platform: string; userId?: string; groupId?: string }): boolean {
     const userId = 'userId' in event ? event.userId : undefined
     const groupId = 'groupId' in event ? event.groupId : undefined
     const userKey = userId === undefined ? undefined : `${event.platform}:${userId}`

@@ -17,8 +17,10 @@ import type {
   Session,
   SessionServices,
 } from '../event/index.ts'
-import { dialogueMethods, stripLeadingMention } from '../event/index.ts'
+import { dialogueMethods, interactionProviderFor, stripLeadingMention } from '../event/index.ts'
 import { type ProgressHandle, streamProgress } from '../event/progress.ts'
+import { InteractionManager } from '../interaction/manager.ts'
+import { createSessionUi } from '../interaction/session.ts'
 import type { MediaSession, MediaStream, Message, Sendable } from '../message/index.ts'
 import { isSegment } from '../message/index.ts'
 import { resolvePermission } from '../permission.ts'
@@ -137,8 +139,9 @@ export class Dispatcher implements SessionServices, CommandRegistration {
   private readonly disposers = new Map<CommandDefinition, Disposer>()
   private readonly signalRegistrations = new Map<AbortSignal, SignalRegistrations>()
   private readonly limiter = new RateLimiter()
-  private readonly prompts: PromptManager
   private readonly activity = new ActivityTracker()
+  private readonly prompts: PromptManager
+  readonly interactions: InteractionManager
   private readonly warnedOverrideIssues = new Set<string>()
   private readonly activeTraces = new Map<string, DispatchTrace>()
   private readonly traceLinkSubscribers = new Set<(eventId: string, relatedEventId: string) => void>()
@@ -147,11 +150,14 @@ export class Dispatcher implements SessionServices, CommandRegistration {
     this.config = config
     this.logger = logger
     this.shutdown = shutdown
+    this.interactions = new InteractionManager(config, logger, shutdown, this.activity)
     this.prompts = new PromptManager(
       config.dispatch.promptTimeout,
       config.dispatch.maxPromptTimeout,
       (session, signal) => this.bindSession(session, signal),
+      (session, scope) => this.interactions.replaceWithPrompt(session, scope),
     )
+    this.interactions.setPromptReplacer((session, scope) => this.prompts.cancelForInteraction(session, scope))
   }
 
   on<K extends keyof KnownEventMap>(
@@ -341,7 +347,11 @@ export class Dispatcher implements SessionServices, CommandRegistration {
     options?: PromptOptions,
     signal?: AbortSignal,
   ): Promise<Session | null> {
-    const combined = AbortSignal.any(signal === undefined ? [this.shutdown] : [signal, this.shutdown])
+    const combined = AbortSignal.any([
+      ...(signal === undefined ? [] : [signal]),
+      ...(options?.signal === undefined ? [] : [options.signal]),
+      this.shutdown,
+    ])
     return this.prompts.prompt(session, text, combined, options)
   }
 
@@ -510,6 +520,13 @@ export class Dispatcher implements SessionServices, CommandRegistration {
       const entry = entries[index]
       if (entry === undefined) {
         const started = performance.now()
+        const interaction = this.interactions.consumeText(session)
+        if (interaction) {
+          const step = this.traceStep('prompt', interaction.owner)
+          if (step) step.duration = performance.now() - started
+          await interaction.settled
+          return
+        }
         const prompt = this.prompts.consume(session)
         if (prompt) {
           const step = this.traceStep('prompt', prompt.owner)
@@ -859,11 +876,18 @@ export class Dispatcher implements SessionServices, CommandRegistration {
     view = {
       ...session,
       media,
+      ui: createSessionUi(
+        () => view,
+        this.interactions,
+        interactionProviderFor(session),
+        owner ?? 'core',
+        operationSignal(),
+        activity,
+      ),
       progress: trackProgress,
       stream: (deltas, options = {}) =>
         streamProgress(view, deltas, { ...options, signal: operationSignal(options.signal) }),
       ...dialogueMethods((work) => {
-        const combined = AbortSignal.any([signal, this.shutdown])
         let waiting = false
         let pending = false
         const promise = work((text, options) =>
@@ -871,7 +895,11 @@ export class Dispatcher implements SessionServices, CommandRegistration {
             .prompt(
               view,
               text,
-              combined,
+              AbortSignal.any([
+                signal,
+                this.shutdown,
+                ...(options?.signal === undefined ? [] : [options.signal]),
+              ]),
               options,
               () => {
                 pending = true

@@ -9,11 +9,8 @@ interface Waiter {
   owner: string
   context?: DispatchContext
   activity?: Activity
-  key: string
-  channel: string
-  user?: string
   filter?: (session: Session) => boolean
-  finish(session: Session | null): void
+  finish(session: Session | null, reason?: 'expired' | 'replaced'): void
   fail(error: unknown): void
 }
 
@@ -22,15 +19,18 @@ export class PromptManager {
   private readonly defaultTimeout: number
   private readonly maxTimeout: number
   private readonly bind: (session: Session, signal: AbortSignal) => Session
+  private readonly replaceInteraction: (session: Session, scope: 'user' | 'channel') => void
 
   constructor(
     defaultTimeout: number,
     maxTimeout: number,
     bind: (session: Session, signal: AbortSignal) => Session,
+    replaceInteraction: (session: Session, scope: 'user' | 'channel') => void = () => undefined,
   ) {
     this.defaultTimeout = defaultTimeout
     this.maxTimeout = maxTimeout
     this.bind = bind
+    this.replaceInteraction = replaceInteraction
   }
 
   prompt(
@@ -50,7 +50,8 @@ export class PromptManager {
     )
     const user = options.scope === 'channel' ? undefined : session.userId
     const key = JSON.stringify([session.channelKey, options.scope ?? 'user', user])
-    this.waiters.get(key)?.finish(null)
+    this.replaceInteraction(session, options.scope ?? 'user')
+    this.waiters.get(key)?.finish(null, 'replaced')
 
     return new Promise<Session | null>((resolve, reject) => {
       let settled = false
@@ -71,18 +72,23 @@ export class PromptManager {
         owner,
         context: dispatchContext.getStore(),
         activity,
-        key,
-        channel: session.channelKey,
-        ...(user === undefined ? {} : { user }),
         ...(options.filter === undefined ? {} : { filter: options.filter }),
-        finish: (answer) => {
-          if (cleanup()) resolve(answer === null ? null : this.bind(answer, signal))
+        finish: (answer, reason) => {
+          if (cleanup()) {
+            try {
+              if (answer === null && reason) options.onEnd?.(reason)
+            } catch (error) {
+              reject(error)
+              return
+            }
+            resolve(answer === null ? null : this.bind(answer, signal))
+          }
         },
         fail: (error) => {
           if (cleanup()) reject(error)
         },
       }
-      cancelTimer = scheduleTimeout(timeout, () => waiter.finish(null))
+      cancelTimer = scheduleTimeout(timeout, () => waiter.finish(null, 'expired'))
       this.waiters.set(key, waiter)
       signal.addEventListener('abort', onAbort, { once: true })
       if (signal.aborted) {
@@ -100,16 +106,25 @@ export class PromptManager {
     })
   }
 
+  cancelForInteraction(session: Session, scope: 'user' | 'channel'): void {
+    const keys =
+      scope === 'user'
+        ? [JSON.stringify([session.channelKey, 'user', session.userId])]
+        : [
+            JSON.stringify([session.channelKey, 'user', session.userId]),
+            JSON.stringify([session.channelKey, 'channel', undefined]),
+          ]
+    for (const key of keys) this.waiters.get(key)?.finish(null, 'replaced')
+  }
+
   consume(session: Session): { owner: string; settled: Promise<void> } | undefined {
     // A user-scoped prompt is more specific than a channel-scoped one, so it gets the message first.
-    const candidates = [...this.waiters.values()]
-      .filter(
-        (waiter) =>
-          waiter.channel === session.channelKey &&
-          (waiter.user === undefined || waiter.user === session.userId),
-      )
-      .sort((a, b) => Number(b.user !== undefined) - Number(a.user !== undefined))
+    const candidates = [
+      this.waiters.get(JSON.stringify([session.channelKey, 'user', session.userId])),
+      this.waiters.get(JSON.stringify([session.channelKey, 'channel', undefined])),
+    ]
     for (const waiter of candidates) {
+      if (!waiter) continue
       try {
         if (waiter.filter !== undefined && !waiter.filter(session)) continue
       } catch (error) {

@@ -164,6 +164,8 @@ it('回复示例命令', async () => {
 
 `say` 默认模拟群 `10`、用户 `20`，可传 `{ group, user, role, superuser }`，`{ group: null }` 模拟私聊。`createTestApp` 也可以传 `pluginDirs` 和 `config` 覆盖。
 
+测试卡片时为 `createTestApp` 指定 `capabilities: { actions: ['sendPrivate', 'sendGroup', 'interaction.cards'] }`。从 `t.mock.bot.actions` 的 `interaction.present` 记录取得 `params.interactionId`，用 `t.mock.click(id, 'select', optionId, { user, version, eventId })` 或 `t.mock.submit(id, fields)` 模拟操作。去掉卡片能力后用 `say` 逐条发送文字答案。
+
 值得测的：
 
 - 命令输出、参数校验、权限和冷却。

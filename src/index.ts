@@ -127,6 +127,34 @@ export type {
 export { ProgressClosedError } from './core/event/progress.ts'
 export type { ActorIdentity, BotIdentity } from './core/identity.ts'
 export { actorIdentitySchema, botIdentitySchema, botKey } from './core/identity.ts'
+export type {
+  InteractionCard,
+  InteractionDispatchResult,
+  InteractionInput,
+  InteractionProvider,
+  InteractionRuntime,
+  InteractionStart,
+  InteractionView,
+  SessionUi,
+  UiChoiceOptions,
+  UiFormField,
+  UiFormFields,
+  UiFormOptions,
+  UiFormValue,
+  UiMenuItem,
+  UiMenuOptions,
+  UiMultiSelectOptions,
+  UiOption,
+  UiOptions,
+  UiPage,
+  UiPaginateOptions,
+  UiPollHandle,
+  UiPollOptions,
+  UiPollSnapshot,
+  UiPollVote,
+  UiResult,
+  UiTerminalStatus,
+} from './core/interaction/types.ts'
 export {
   createLogger,
   getRecentLogs,

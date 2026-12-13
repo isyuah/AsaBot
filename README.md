@@ -408,6 +408,12 @@ ctx.command('inspect <image:image>').action(async ({ session, args, signal }) =>
 
 缺省总超时为 30 秒、单个附件最多 20 MiB，适配器可设置更低的平台上限。`options` 可传 `signal`、`timeout`、`maxBytes` 和 `format: 'original' | 'wav'`。WAV 转换只在支持该能力的机器人上可用。错误使用 `MediaError.code`，包括 `UNSUPPORTED`、`INVALID_REF`、`EXPIRED`、`UNAVAILABLE`、`TOO_LARGE`、`TIMEOUT`、`DECODE_FAILED` 和 `DOWNLOAD_FAILED`。
 
+### 跨平台交互
+
+`session.ui` 提供 `confirm`、`select`、`multiSelect`、`form`、`paginate`、`carousel`、`menu` 和 `poll`。飞书和企业微信按控件能力使用原生卡片，OneBot 11、微信及超出平台限制的组件使用文字。调试台默认模拟卡片，打开纯文本开关可检查文字步骤。
+
+单人组件接受 `timeout`、`signal` 和 `allowedUsers`。默认由发起者操作。`status === 'submitted'` 时读取 `value`、`actor` 和 `interactionId`，其他状态有 `cancelled`、`expired`、`replaced`、`invalid`。确认返回 `false` 表示明确否决。选项用 `{ id, label, value }` 定义，平台按 ID 回传，插件获得原始类型的值。多人投票返回可调用 `snapshot()` 和 `close()` 的句柄，`await handle.result` 得到最终计票。
+
 ### 渐进式回复
 
 ```ts

@@ -164,6 +164,10 @@ if (result.status === 'submitted') {
 - 分别让文字和卡片先到，断言业务回调只执行一次。模拟慢校验和插件卸载，确认回调按时结束，`whenIdle()` 可继续，旧处理器无法写回新实例。
 - 扩展 `test/batch2-dialogue.integration.test.ts`、`test/feishu.test.ts`、`test/wecom.integration.test.ts`、`test/batch4-panel.integration.test.ts`，增加交互状态机和类型推导测试。核对原生卡片插件、签名命令按钮和旧对话助手原有行为。
 
+### 已落地契约
+
+八个入口统一挂在 `session.ui`，文字表单增加最终确认，卡片按页版本接受单次提交，投票使用八位短码。虚拟适配器通过 `interaction.cards` 开启卡片模拟。调试台校验当前用户、会话和版本。协议层验证使用模拟传输，真实账号联调另行记录。
+
 ## 4. 插件间的类型安全业务事件
 
 ### 公开契约和跨包使用

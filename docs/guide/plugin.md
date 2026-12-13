@@ -159,6 +159,25 @@ ctx.command('describe <image:image>').action(async ({ session, args, signal }) =
 
 读取失败会抛出 `MediaError`，根据 `error.code` 区分来源无效、过期、超限、超时、解密失败和平台不支持。跨平台能力可用 `supports(session.bot, 'media.read')` 检查；WAV 转换用 `media.wav` 能力判断。
 
+### 选择、表单和投票
+
+```ts
+const result = await session.ui.form({
+  title: '活动报名',
+  fields: {
+    seats: { type: 'number', label: '人数', required: true, min: 1, max: 8 },
+    slot: { type: 'select', label: '场次', required: true, options: [
+      { id: 'am', label: '上午', value: 9 }, { id: 'pm', label: '下午', value: 14 },
+    ] },
+  },
+})
+if (result.status === 'submitted') await session.reply(`${result.value.slot} 点，共 ${result.value.seats} 人`)
+```
+
+字段可用 `text`、`number`、`select`、`multiSelect`、`boolean`。`validate` 返回 `true` 或错误提示，支持异步校验。`defaultValue` 在跳过时生效，`retries` 默认 2。文字表单可回复“上一项”“跳过”，最后回复“修改 1”或“确认”。`paginate` 的 `load(cursor, signal)` 返回 `{ items, nextCursor? }`，首次游标为 `undefined`。`carousel` 每次展示一个选项。`menu` 的子项放入 `children`，结果包含标签路径。
+
+`await session.ui.poll({ title, options, multiple: true, allowChange: true, timeout: '5m' })` 创建多人投票。群成员用卡片或“投票 短码 编号”参与，按用户计票。投票可持续到命令结束之后，卸载或重启会结束这次交互，需长期保存的业务记录写入插件存储。
+
 ### 渐进式回复
 
 `session.progress()` 返回与当前消息及平台回复通道绑定的句柄。通过 `update()` 替换状态快照，或用 `append()` 累积增量，最后调用 `finish()` 交付完整正文：

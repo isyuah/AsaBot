@@ -347,6 +347,98 @@ export interface PlaygroundResult {
   actions: { action: string; params: Record<string, unknown> }[]
   traces: DispatchTrace[]
   logs: LogRecord[]
+  interaction?: PlaygroundInteractionState
+}
+
+export interface PlaygroundInteractionOption {
+  id: string
+  label: string
+}
+
+export type PlaygroundInteractionView =
+  | { kind: 'confirm'; title: string; prompt?: string }
+  | { kind: 'select'; title: string; prompt?: string; options: PlaygroundInteractionOption[] }
+  | {
+      kind: 'multiSelect'
+      title: string
+      prompt?: string
+      options: PlaygroundInteractionOption[]
+      min: number
+      max: number
+    }
+  | {
+      kind: 'form'
+      title: string
+      description?: string
+      fields: {
+        name: string
+        label: string
+        type: 'text' | 'number' | 'boolean' | 'select' | 'multiSelect'
+        required: boolean
+        defaultValue?: unknown
+        placeholder?: string
+        multiline?: boolean
+        min?: number
+        max?: number
+        options?: { id: string; label: string; value: unknown }[]
+        disabled?: boolean
+        displayValue?: string
+        error?: string
+      }[]
+    }
+  | {
+      kind: 'paginate'
+      title: string
+      prompt?: string
+      options: PlaygroundInteractionOption[]
+      hasPrevious: boolean
+      hasNext: boolean
+      page: number
+    }
+  | {
+      kind: 'menu'
+      title: string
+      path: string[]
+      items: (PlaygroundInteractionOption & { children?: PlaygroundInteractionOption[] })[]
+    }
+  | {
+      kind: 'poll'
+      title: string
+      prompt?: string
+      options: PlaygroundInteractionOption[]
+      multiple: boolean
+      snapshot: {
+        interactionId: string
+        code: string
+        counts: { id: string; label: string; count: number }[]
+        closed: boolean
+        endsAt: number
+      }
+    }
+
+export interface PlaygroundInteractionCard {
+  endsAt?: number
+  id: string
+  version: number
+  view: PlaygroundInteractionView
+  actions: { id: string; label: string }[]
+  closed?: boolean
+}
+
+export interface PlaygroundInteractionState {
+  handled: boolean
+  card: PlaygroundInteractionCard
+  group: string | null
+  creator: string
+}
+
+export interface PlaygroundInteractionRequest {
+  version: number
+  interactionId: string
+  action: string
+  data?: unknown
+  user: PlaygroundUser
+  group: string | null
 }
 
 export interface LiveMessage {

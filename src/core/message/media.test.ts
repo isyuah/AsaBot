@@ -1,12 +1,29 @@
 import { describe, expect, it, vi } from 'vitest'
 import { FakeBot } from '../../testing/fake-bot.ts'
 import { createSession } from '../event/session.ts'
+import type { InteractionRuntime } from '../interaction/types.ts'
 import { seg } from './index.ts'
 import type { MediaSourceReader } from './media.ts'
 import { MediaError } from './media.ts'
 import type { Message } from './types.ts'
 
-const services = { prompt: async () => null }
+const interactions: InteractionRuntime = {
+  defaultTimeout: 60_000,
+  maxTimeout: 1_800_000,
+  async start() {
+    return undefined
+  },
+  handle() {
+    return false
+  },
+  consumeText() {
+    return undefined
+  },
+  async poll() {
+    throw new Error('Polls require the application interaction runtime')
+  },
+}
+const services = { interactions, prompt: async () => null }
 
 function session(message: Message, mediaReader: MediaSourceReader) {
   return createSession(

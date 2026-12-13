@@ -19,6 +19,7 @@ import { dispatchContext } from '../../core/dispatch/trace.ts'
 import { NotConnectedError, UnsupportedError } from '../../core/errors.ts'
 import type { Session } from '../../core/event/index.ts'
 import type { ProgressProvider } from '../../core/event/progress.ts'
+import type { InteractionProvider, InteractionView } from '../../core/interaction/types.ts'
 import {
   isSegment,
   MediaError,
@@ -51,6 +52,7 @@ import {
 } from './api.ts'
 import { cardSchema, type FeishuElement, feishu } from './cards.ts'
 import type { FeishuConfig } from './config.ts'
+import { feishuInteractionCard } from './interactions.ts'
 import {
   decodeMessageResource,
   type FeishuMessageInfo,
@@ -124,6 +126,7 @@ export const feishuCapabilities = {
     'getMessage',
     'media.read',
     'progress.edit',
+    'interaction.cards',
     'getForward',
     'kickMember',
     'deleteMessage',
@@ -455,6 +458,18 @@ export class FeishuBotImpl implements FeishuBot {
           },
         }
       },
+    }
+  }
+
+  interactionProvider(): InteractionProvider {
+    return {
+      canPresent: (view) => canPresentInteraction(view),
+      present: (session, card) => sendTo(this, session.target, feishu.card(feishuInteractionCard(card))),
+      update: async (_session, messageId, card) => {
+        await this.feishu.updateCard(messageId, feishuInteractionCard(card))
+        return { messageId }
+      },
+      close: async (_session, messageId) => this.deleteMessage(messageId),
     }
   }
 
@@ -859,4 +874,16 @@ export class FeishuBotImpl implements FeishuBot {
   async getFriendList(): Promise<UserInfo[]> {
     throw new UnsupportedError('feishu', 'getFriendList')
   }
+}
+
+function canPresentInteraction(view: InteractionView): boolean {
+  if (view.kind === 'select' || view.kind === 'multiSelect' || view.kind === 'paginate')
+    return view.options.length <= 20
+  if (view.kind === 'menu') return view.items.length <= 20
+  if (view.kind === 'form')
+    return (
+      view.fields.length <= 10 && view.fields.every((field) => !field.options || field.options.length <= 20)
+    )
+  if (view.kind === 'poll') return view.options.length <= 20
+  return true
 }

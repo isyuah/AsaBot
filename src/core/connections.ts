@@ -338,6 +338,7 @@ export class Connections {
       isBotAdmin: (actor) => app.isBotAdmin(actor),
       prepareOutgoing: (input) => app.prepareOutgoing(input),
       canProgressOutgoing: (input) => app.canProgressOutgoing(input),
+      interaction: (input) => app.interaction(input),
       invokeApi: (call, execute) => app.invokeApi(call, execute),
     }
     try {

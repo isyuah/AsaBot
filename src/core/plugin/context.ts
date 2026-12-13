@@ -162,6 +162,9 @@ export class Context<Config = undefined> {
     this.assertActive()
     return this.controller.signal
   }
+  get lifecycleSignal(): AbortSignal {
+    return this.controller.signal
+  }
   /** 当前插件独立命名空间的键值存储。 */
   get store(): KVStore {
     this.assertActive()

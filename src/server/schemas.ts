@@ -113,6 +113,17 @@ export const playgroundSchema = z
     message: 'text or message is required',
   })
 
+export const playgroundInteractionSchema = z
+  .object({
+    interactionId: z.string().min(1),
+    version: z.number().int().nonnegative(),
+    action: z.string().min(1),
+    data: z.unknown().optional(),
+    user: playgroundUser,
+    group: z.string().min(1).nullable(),
+  })
+  .strict()
+
 export const playgroundEventSchema = z
   .object({
     name: z.enum([
