@@ -1537,6 +1537,7 @@ type HttpInit = RequestInit & { timeout?: Duration; proxy?: boolean | string; ma
 - selfId 只能在平台登录后得知时，适配器可用 `botBinding(config)` 提供稳定的远端标识。框架用连接 ID 和标识的摘要识别关联；删除连接、改变标识或单账号连接识别到新账号时，解除旧账号关联。反向监听可声明 `multiple: true`，保留多个已接入账号。
 - 用户先用项目包管理器安装包，再在 `adapterModules` 中填写 npm 包名（可包含子路径），CLI 从项目工作目录按 Node import 条件解析并在启动时加载。程序化 `createApp` 可通过 options.adapters 注入定义。面板展示来源、schema 和实现能力，本轮不提供适配器市场或热升级。
 - 连接表单从 schema 生成；常见敏感字段及 schema 的 writeOnly 字段掩码返回，保留环境变量引用和 YAML 注释，错误返回也按 schema 脱敏。
+- 连接与插件配置共用枚举数组多选菜单。连续勾选、取消、全选和全不选只更新表单草稿，菜单保持展开。保存时按字段约束校验。
 - 插件的机器人应用与群配置接口返回有效配置和字段来源（global、bot、group、default）。`connections` 和 `policies` 实时帧用于失效缓存并重新拉取真实数据，断线重连时统一刷新缓存。
 
 ## 入站媒体读取
