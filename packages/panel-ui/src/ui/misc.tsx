@@ -195,7 +195,7 @@ export function Menu({
         <DropdownPrimitive.Content
           align={align}
           sideOffset={6}
-          className="z-50 min-w-44 rounded-xl border border-border bg-surface p-1 shadow-pop data-[state=open]:animate-[pop-in_150ms_cubic-bezier(0.16,1,0.3,1)]"
+          className="z-50 min-w-44 rounded-xl border border-border bg-surface p-1 shadow-pop motion-safe:data-[state=open]:animate-[pop-in_150ms_cubic-bezier(0.16,1,0.3,1)]"
         >
           {children}
         </DropdownPrimitive.Content>

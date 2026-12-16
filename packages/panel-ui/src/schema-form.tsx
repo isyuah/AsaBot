@@ -5,8 +5,8 @@ import { softSpring } from './motion.ts'
 import { TargetListControl, TargetPicker } from './target-picker.tsx'
 import type { JsonSchema, SchemaOptions, SchemaOptionsResolver } from './types.ts'
 import { Button } from './ui/button.tsx'
+import { ChoiceMenu } from './ui/choice-menu.tsx'
 import { Field, Input, Textarea } from './ui/input.tsx'
-import { Menu, MenuItem } from './ui/misc.tsx'
 import { Select } from './ui/select.tsx'
 import { Switch } from './ui/switch.tsx'
 import { cn, createUuid } from './utils.ts'
@@ -85,6 +85,12 @@ function defaultHint(schema: JsonSchema): string | undefined {
   const value = schema.default
   if (value === undefined || value === '' || typeof value === 'object') return undefined
   return `默认 ${String(value)}`
+}
+
+function choiceCountError(schema: JsonSchema, value: Value): string | undefined {
+  if (!schema.items?.enum || !Array.isArray(value)) return
+  if (schema.minItems !== undefined && value.length < schema.minItems) return `至少选择 ${schema.minItems} 项`
+  if (schema.maxItems !== undefined && value.length > schema.maxItems) return `最多选择 ${schema.maxItems} 项`
 }
 
 function getAt(value: Value, path: string[]): Value {
@@ -289,8 +295,8 @@ function SchemaFields({
         const id = `field-${childPath.join('-')}`
         const label = child.title ?? key
         const required = schema.required?.includes(key) && child.default === undefined
-        const error = issues[childPath.join('.')]
         const current = value != null && !Object.hasOwn(value, key) ? child.default : getAt(value, [key])
+        const error = issues[childPath.join('.')] ?? choiceCountError(child, current)
         const type = typeOf(child)
         // Constants (e.g. a discriminator like type: 'forward') are filled in by defaultsOf, not edited.
         if (child.const !== undefined) return null
@@ -683,6 +689,7 @@ export function ListControl({
   return (
     <div className="rounded-[10px] border border-border bg-surface p-1.5 transition-colors focus-within:border-accent focus-within:shadow-[0_0_0_3px_var(--ring)]">
       <div className="flex flex-wrap gap-1.5">
+        {choices && <ChoiceMenu id={id} choices={choices} value={value} onChange={onChange} />}
         <AnimatePresence initial={false}>
           {value.map((item, index) => (
             <motion.span
@@ -692,49 +699,21 @@ export function ListControl({
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.85 }}
               transition={softSpring}
-              className="inline-flex h-7 items-center gap-1 rounded-lg bg-surface-2 pr-1 pl-2.5 font-mono text-[12.5px] text-fg"
+              className="inline-flex min-h-7 max-w-full items-center gap-1 rounded-lg bg-surface-2 pr-1 pl-2.5 font-mono text-[12.5px] wrap-anywhere text-fg"
             >
               {String(item)}
               <button
                 type="button"
                 aria-label={`移除 ${String(item)}`}
                 onClick={() => onChange(value.filter((_, i) => i !== index))}
-                className="flex size-5 cursor-pointer items-center justify-center rounded-md text-fg-3 hover:bg-surface-3 hover:text-fg"
+                className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-3 hover:bg-surface-3 hover:text-fg"
               >
                 <X className="size-3" />
               </button>
             </motion.span>
           ))}
         </AnimatePresence>
-        {choices ? (
-          <Menu
-            align="start"
-            trigger={
-              <Button
-                id={id}
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={choices.every((item) => value.includes(item))}
-              >
-                <Plus className="size-3.5" aria-hidden="true" />
-                添加
-              </Button>
-            }
-          >
-            <div className="max-h-[min(18rem,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto">
-              {choices.map((item) => (
-                <MenuItem
-                  key={String(item)}
-                  disabled={value.includes(item)}
-                  onSelect={() => onChange([...value, item])}
-                >
-                  {String(item)}
-                </MenuItem>
-              ))}
-            </div>
-          </Menu>
-        ) : (
+        {!choices && (
           <div className="flex min-w-32 flex-1 items-center">
             <input
               id={id}
