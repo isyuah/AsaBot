@@ -1,4 +1,6 @@
+import https from 'node:https'
 import { setTimeout as delay } from 'node:timers/promises'
+import { Agent, Dispatcher1Wrapper, EnvHttpProxyAgent } from 'undici'
 import { z } from 'zod'
 import type { DeliveryCode } from '../../core/delivery.ts'
 import { ApiTimeoutError } from '../../core/errors.ts'
@@ -46,9 +48,28 @@ export function classifySend(error: unknown): { code: DeliveryCode; platformCode
 
 type Parameters = Record<string, unknown> | FormData
 
+function pollAgent() {
+  // Match Node's opt-in proxy settings, including --use-env-proxy and setGlobalProxyFromEnv().
+  const env = https.globalAgent.options.proxyEnv
+  if (!env) return new Agent({ connections: 1 })
+  try {
+    return new EnvHttpProxyAgent({
+      connections: 1,
+      httpProxy: env.http_proxy ?? env.HTTP_PROXY ?? '',
+      httpsProxy: env.https_proxy ?? env.HTTPS_PROXY ?? '',
+      noProxy: env.no_proxy ?? env.NO_PROXY ?? '',
+    })
+  } catch {
+    throw new Error('Telegram 长轮询代理配置无效')
+  }
+}
+
 export class TelegramClient {
   readonly #config: TelegramConfig
   readonly #fetch: typeof fetch
+  // Node 26 may queue POST bodies behind a long poll on the same HTTP/2 session.
+  // Node 24/25 fetch still uses the v1 dispatcher contract.
+  readonly #pollDispatcher = new Dispatcher1Wrapper(pollAgent())
   readonly signal: AbortSignal
   #retryAt = 0
 
@@ -56,6 +77,10 @@ export class TelegramClient {
     this.#config = config
     this.#fetch = request
     this.signal = signal
+  }
+
+  close() {
+    return this.#pollDispatcher.destroy()
   }
 
   async call(
@@ -80,6 +105,7 @@ export class TelegramClient {
         }
         combined.throwIfAborted()
         const response = await this.#fetch(`https://api.telegram.org/bot${this.#config.token}/${method}`, {
+          ...(polling && { dispatcher: this.#pollDispatcher }),
           method: 'POST',
           body: typeof body === 'function' ? JSON.stringify(body()) : body,
           redirect: 'error',

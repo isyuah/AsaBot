@@ -42,15 +42,17 @@ export class TelegramAdapter implements Adapter {
     if (this.#running) return
     const shutdown = new AbortController()
     const client = new TelegramClient(this.#config, shutdown.signal, this.#request)
-    const done = this.#poll(client).catch((error: unknown) => {
-      if (shutdown.signal.aborted) return
-      this.#host.logger.error({ err: error, platform }, 'Telegram 长轮询停止')
-      this.#host.connection?.update({
-        state: 'error',
-        error: 'Telegram 长轮询停止，请检查连接',
-        nextRetryAt: undefined,
+    const done = this.#poll(client)
+      .finally(() => client.close())
+      .catch((error: unknown) => {
+        if (shutdown.signal.aborted) return
+        this.#host.logger.error({ err: error, platform }, 'Telegram 长轮询停止')
+        this.#host.connection?.update({
+          state: 'error',
+          error: 'Telegram 长轮询停止，请检查连接',
+          nextRetryAt: undefined,
+        })
       })
-    })
     this.#running = { shutdown, done }
   }
 

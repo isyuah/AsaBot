@@ -1462,6 +1462,7 @@ type HttpInit = RequestInit & { timeout?: Duration; proxy?: boolean | string; ma
 
 ## Telegram 与 Discord
 
+- Telegram 的每条连接为 `getUpdates` 单独维护 HTTP 连接池，避免 HTTP/2 长轮询占用同源 POST 的发送通道。轮询结束、重配置或冲突退出时销毁连接池。普通发送和附件请求沿用默认网络配置。
 - Telegram 在发卡和更新请求发出前登记随机按钮键，收到响应后按消息键保存。请求期间收到的点击由交互管理器在确认原消息 ID 后处理。回调缺少话题字段时使用发卡时的话题，显式返回的话题仍需匹配。
 - Discord 连接时读取当前应用的交互投递方式。配置了外部 HTTP 地址时，连接报告提示，跳过 `/asa` 注册，`session.ui` 使用文字交互。查询失败时记录提示并沿用 Gateway 模式。
 

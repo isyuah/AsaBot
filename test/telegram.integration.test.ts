@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { createServer, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import pino from 'pino'
+import { Agent, Dispatcher1Wrapper } from 'undici'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
@@ -168,6 +171,49 @@ async function fixture(
 }
 
 describe('Telegram Bot API', () => {
+  it.each(['stop', 'conflict'])(
+    'sends during an outstanding poll and releases its socket on %s',
+    async (exit) => {
+      vi.stubEnv('no_proxy', '127.0.0.1')
+      cleanup.push(async () => {
+        vi.unstubAllEnvs()
+      })
+      const poll = Promise.withResolvers<ServerResponse>()
+      const server = createServer((req, res) => {
+        req.resume()
+        if (req.url === '/getUpdates') poll.resolve(res)
+        else res.end(JSON.stringify({ ok: true, result: { message_id: 42 } }))
+      })
+      server.listen(0, '127.0.0.1')
+      await once(server, 'listening')
+      // A shared single connection reproduces the queue without relying on a specific Node HTTP/2 version.
+      const shared = new Dispatcher1Wrapper(new Agent({ connections: 1 }))
+      cleanup.push(async () => {
+        await shared.destroy()
+        server.closeAllConnections()
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+      })
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('Missing test address')
+      const api = new BotApi()
+      vi.spyOn(api, 'request').mockImplementation(async (input, init) => {
+        const method = String(input).split('/').at(-1)
+        if (method === 'getMe') return answer(self)
+        const options = { dispatcher: shared, ...init }
+        return fetch(`http://127.0.0.1:${address.port}/${method}`, options)
+      })
+      const t = await fixture({ api })
+      const pending = await poll.promise
+      const socket = pending.socket
+      const bot = t.app.getBot('telegram', String(self.id))
+      if (!bot) throw new Error('Missing Telegram bot')
+      await expect(bot.sendPrivate('31', 'hello')).resolves.toMatchObject({ messageId: '31:42' })
+      if (exit === 'stop') await t.app.stop()
+      else pending.end(JSON.stringify({ ok: false, error_code: 409 }))
+      await vi.waitFor(() => expect(socket?.destroyed).toBe(true))
+    },
+  )
+
   it('routes channel posts without a personal sender and skips edited posts and own echoes', async () => {
     const t = await fixture()
     const chat = { type: 'channel', id: -100099, title: 'Test channel' }
