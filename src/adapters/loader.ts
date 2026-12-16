@@ -12,6 +12,7 @@ const accountId = z.custom<NonNullable<AdapterDefinition['accountId']>>(
 )
 const qrSetup = z.object({
   kind: z.literal('qr'),
+  optional: z.boolean().optional(),
   start: z.custom<QrConnectionSetup['start']>((value) => typeof value === 'function'),
 })
 
@@ -22,6 +23,7 @@ const definitionSchema = z
     name: z.string().min(1),
     version: z.string().min(1),
     description: z.string(),
+    limitations: z.array(z.string().trim().min(1)).optional(),
     connectionTypes: z.array(z.string()),
     capabilities: capabilitySchema,
     configSchema: z.custom<z.ZodType>(

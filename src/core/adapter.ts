@@ -96,6 +96,8 @@ export interface QrSetupChallenge {
 
 export interface QrConnectionSetup {
   kind: 'qr'
+  /** 允许手动配置连接。扫码时只返回授权字段，续绑时保留其余配置。 */
+  optional?: boolean
   start(signal: AbortSignal): Promise<QrSetupChallenge>
 }
 
@@ -105,6 +107,8 @@ interface AdapterMetadata {
   name: string
   version: string
   description: string
+  /** 适配器详情页展示的平台使用限制。 */
+  limitations?: string[]
   connectionTypes: string[]
   capabilities: BotCapabilities
 }

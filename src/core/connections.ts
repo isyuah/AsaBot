@@ -76,11 +76,12 @@ export class Connections {
       } = definition
       return {
         ...metadata,
-        ...(setup && { setup: { kind: setup.kind } }),
+        ...(setup && { setup: { kind: setup.kind, optional: setup.optional } }),
         source,
-        configSchema: setup
-          ? { type: 'object' }
-          : z.toJSONSchema(configSchema, { io: 'input', unrepresentable: 'any' }),
+        configSchema:
+          setup && !setup.optional
+            ? { type: 'object' }
+            : z.toJSONSchema(configSchema, { io: 'input', unrepresentable: 'any' }),
       }
     })
   }

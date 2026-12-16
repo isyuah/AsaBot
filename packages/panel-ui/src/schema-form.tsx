@@ -6,6 +6,7 @@ import { TargetListControl, TargetPicker } from './target-picker.tsx'
 import type { JsonSchema, SchemaOptions, SchemaOptionsResolver } from './types.ts'
 import { Button } from './ui/button.tsx'
 import { Field, Input, Textarea } from './ui/input.tsx'
+import { Menu, MenuItem } from './ui/misc.tsx'
 import { Select } from './ui/select.tsx'
 import { Switch } from './ui/switch.tsx'
 import { cn, createUuid } from './utils.ts'
@@ -289,7 +290,7 @@ function SchemaFields({
         const label = child.title ?? key
         const required = schema.required?.includes(key) && child.default === undefined
         const error = issues[childPath.join('.')]
-        const current = getAt(value, [key])
+        const current = value != null && !Object.hasOwn(value, key) ? child.default : getAt(value, [key])
         const type = typeOf(child)
         // Constants (e.g. a discriminator like type: 'forward') are filled in by defaultsOf, not edited.
         if (child.const !== undefined) return null
@@ -556,6 +557,7 @@ function PrimitiveControl({
       <ListControl
         id={id}
         itemType={schema.items ? typeOf(schema.items) : 'string'}
+        choices={schema.items?.enum}
         value={Array.isArray(value) ? value : []}
         onChange={onChange}
       />
@@ -657,11 +659,13 @@ function ObjectListControl({
 export function ListControl({
   id,
   itemType,
+  choices,
   value,
   onChange,
 }: {
   id: string
   itemType?: string
+  choices?: readonly Value[]
   value: Value[]
   onChange: (value: Value) => void
 }) {
@@ -702,33 +706,64 @@ export function ListControl({
             </motion.span>
           ))}
         </AnimatePresence>
-        <div className="flex min-w-32 flex-1 items-center">
-          <input
-            id={id}
-            value={input}
-            inputMode={numeric ? 'numeric' : undefined}
-            placeholder={value.length === 0 ? '输入后按回车添加' : ''}
-            onChange={(event) => setInput(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                add()
-              } else if (event.key === 'Backspace' && !input && value.length > 0) onChange(value.slice(0, -1))
-            }}
-            className="h-7 flex-1 bg-transparent px-1.5 text-[13px] outline-none placeholder:text-fg-3"
-          />
-          <button
-            type="button"
-            aria-label="添加"
-            onClick={add}
-            className={cn(
-              'flex size-7 cursor-pointer items-center justify-center rounded-md text-fg-3 hover:bg-surface-2 hover:text-fg',
-              !input && 'invisible',
-            )}
+        {choices ? (
+          <Menu
+            align="start"
+            trigger={
+              <Button
+                id={id}
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={choices.every((item) => value.includes(item))}
+              >
+                <Plus className="size-3.5" aria-hidden="true" />
+                添加
+              </Button>
+            }
           >
-            <Plus className="size-3.5" />
-          </button>
-        </div>
+            <div className="max-h-[min(18rem,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto">
+              {choices.map((item) => (
+                <MenuItem
+                  key={String(item)}
+                  disabled={value.includes(item)}
+                  onSelect={() => onChange([...value, item])}
+                >
+                  {String(item)}
+                </MenuItem>
+              ))}
+            </div>
+          </Menu>
+        ) : (
+          <div className="flex min-w-32 flex-1 items-center">
+            <input
+              id={id}
+              value={input}
+              inputMode={numeric ? 'numeric' : undefined}
+              placeholder={value.length === 0 ? '输入后按回车添加' : ''}
+              onChange={(event) => setInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  add()
+                } else if (event.key === 'Backspace' && !input && value.length > 0)
+                  onChange(value.slice(0, -1))
+              }}
+              className="h-7 flex-1 bg-transparent px-1.5 text-[13px] outline-none placeholder:text-fg-3"
+            />
+            <button
+              type="button"
+              aria-label="添加"
+              onClick={add}
+              className={cn(
+                'flex size-7 cursor-pointer items-center justify-center rounded-md text-fg-3 hover:bg-surface-2 hover:text-fg',
+                !input && 'invisible',
+              )}
+            >
+              <Plus className="size-3.5" />
+            </button>
+          </div>
+        )}
       </div>
     </div>
   )

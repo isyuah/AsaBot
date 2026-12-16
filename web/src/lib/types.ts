@@ -575,11 +575,12 @@ export interface AdapterView {
   name: string
   version: string
   description: string
+  limitations?: string[]
   source: string
   connectionTypes: string[]
   capabilities: BotCapabilities
   configSchema: JsonSchema
-  setup?: { kind: 'qr' }
+  setup?: { kind: 'qr'; optional?: boolean }
 }
 export type ConnectionSetup = { id: string; expiresAt: number } & (
   | { status: 'starting' | 'scanned' | 'expired' | 'already-bound' }

@@ -11,9 +11,80 @@ import { z } from 'zod'
 import { createApp } from '../src/bootstrap.ts'
 import { defineAdapter } from '../src/core/adapter.ts'
 import { configSchema } from '../src/core/config/schema.ts'
+import { ConnectionSetups } from '../src/server/connection-setups.ts'
 import { SettingsService, SettingsValidationError } from '../src/server/settings.ts'
 
 describe('adapter registration', () => {
+  it('masks manual and scanned credentials while keeping connection options on QR renewal', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'asabot-optional-qr-'))
+    const renewed = randomUUID()
+    const definition = defineAdapter({
+      id: 'optional-qr',
+      platform: 'optional-qr',
+      name: 'Optional QR',
+      version: '1',
+      description: '',
+      connectionTypes: ['custom'],
+      capabilities: { segments: [], textStyles: [], actions: [] },
+      configSchema: z.strictObject({
+        account: z.string(),
+        pin: z.string().meta({ writeOnly: true }),
+        mode: z.enum(['one', 'two']).default('one'),
+      }),
+      accountId: (config) => config.account,
+      setup: {
+        kind: 'qr',
+        optional: true,
+        async start() {
+          return {
+            content: 'local-test',
+            async poll() {
+              return { status: 'authorized', config: { account: 'test', pin: renewed } }
+            },
+          }
+        },
+      },
+      create() {
+        throw new Error('Disabled connection should not start')
+      },
+    })
+    const app = createApp(
+      configSchema.parse({ dataDir: directory, pluginLoader: { dirs: [], hotReload: false } }),
+      { logger: pino({ level: 'silent' }), adapters: [{ definition, source: 'test' }] },
+    )
+    const settings = new SettingsService(app)
+    const setups = new ConnectionSetups(app, settings)
+    try {
+      await app.start()
+      expect(app.connections.catalog().find((item) => item.id === definition.id)).toMatchObject({
+        setup: { kind: 'qr', optional: true },
+        configSchema: { properties: { pin: { writeOnly: true } } },
+      })
+      const connection = { id: 'test', adapter: definition.id, name: definition.name, enabled: false }
+      const config = { account: 'test', pin: randomUUID(), mode: 'two' }
+      const masked = { ...config, pin: '********' }
+      await expect(
+        settings.saveConnection({ ...connection, adapter: 'weixin-clawbot', config: {} }),
+      ).rejects.toMatchObject({ status: 409 })
+      await settings.saveConnection({ ...connection, config })
+      expect(await settings.connections()).toMatchObject([{ config: masked }])
+      const owner = { token: randomUUID(), expiresAt: Date.now() + 60_000 }
+      const { id } = setups.start(owner, { adapter: definition.id, connectionId: connection.id })
+      await vi.waitFor(() => expect(setups.status(owner.token, id).status).toBe('authorized'))
+      expect(JSON.stringify(setups.status(owner.token, id))).not.toContain(renewed)
+      await setups.save(owner.token, id, {})
+      expect(await settings.connections()).toMatchObject([{ config: masked }])
+      await settings.saveConnection({ ...connection, config: { ...masked, mode: 'one' } })
+      expect(app.config.connections).toEqual([
+        { ...connection, config: { ...config, mode: 'one', pin: renewed } },
+      ])
+    } finally {
+      setups.revoke()
+      await app.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it('keeps Telegram and Discord tokens isolated when saving or replacing a connection', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'asabot-bot-connections-'))
     const telegram = {
@@ -194,7 +265,8 @@ describe('adapter registration', () => {
       id: 'fixture', platform: 'fixture', name: 'Fixture', version: '1.0.0', description: '', connectionTypes: ['custom'],
       capabilities: { segments: ['text'], textStyles: [], actions: [] }, configSchema: z.object({}),
       accountId: () => 'fixture-bot',
-      setup: { kind: 'qr', async start() { return { content: 'local-test', async poll() { return { status: 'expired' } } } } },
+      limitations: ['Private chat only'],
+      setup: { kind: 'qr', optional: true, async start() { return { content: 'local-test', async poll() { return { status: 'expired' } } } } },
       create: () => ({ platform: 'fixture', async start() {}, async stop() {}, async reconfigure() {} }),
     }`,
     )
@@ -208,7 +280,8 @@ describe('adapter registration', () => {
         import { loadAdapterModules } from ${JSON.stringify(new URL('../src/adapters/loader.ts', import.meta.url).href)};
         const [item] = await loadAdapterModules(['asabot-adapter-fixture']);
         const challenge = await item.definition.setup.start(new AbortController().signal);
-        console.log(JSON.stringify({ id: item.definition.id, source: item.source, setup: item.definition.setup.kind, status: (await challenge.poll()).status }));
+        const { id, setup, limitations } = item.definition;
+        console.log(JSON.stringify({ id, source: item.source, setup, limitations, status: (await challenge.poll()).status }));
       `,
         ],
         { cwd },
@@ -216,7 +289,8 @@ describe('adapter registration', () => {
       expect(JSON.parse(stdout)).toEqual({
         id: 'fixture',
         source: 'asabot-adapter-fixture',
-        setup: 'qr',
+        setup: { kind: 'qr', optional: true },
+        limitations: ['Private chat only'],
         status: 'expired',
       })
     } finally {

@@ -1517,6 +1517,8 @@ type HttpInit = RequestInit & { timeout?: Duration; proxy?: boolean | string; ma
 
 ## 独立连接与适配器注册
 
+适配器可通过 `limitations` 提供面向用户的使用限制，控制台在详情页展示。扫码适配器默认仅允许扫码授权。声明 `setup.optional` 时同时支持手动配置与扫码，手动录入按 schema 处理密钥掩码，续绑时合并扫码返回的授权字段并校验账号，保留原连接的其他配置。
+
 - 根配置使用 `connections: [{ id, name, adapter, enabled, config }]`；`id` 在登录前已存在，每条记录拥有独立驱动、错误、状态变化和重试时间。飞书每个应用一条连接；OneBot 正向和反向分别建连接，反向监听允许多账号接入。根配置的旧 `adapters` 分组格式已移除。
 - 连接状态包括 disabled、connecting、waiting、online、retrying、error、offline；真实驱动通过可选 `AdapterHost.connection.update()` 上报。成功上线会保留最近一次错误及发生时间，便于排查，当前状态单独展示。
 - 反向接入点为 `/connections/<id>/onebot/v11/ws`。连接单独编辑、停用、重连和删除；同协议的其他连接不受影响。
