@@ -269,43 +269,22 @@ export function Collection({
         )}
       </Card>
       {section === 'sources' && (
-        <>
-          <Card>
-            <CardHeader
-              title="插件来源"
-              description="在插件中声明 notifications 服务，调用 publish 提交通知。"
-            />
-            <div className="flex flex-wrap items-center gap-2 px-5 pb-5">
-              {view.publishers.length ? (
-                view.publishers.map((name) => <Badge key={name}>{name}</Badge>)
-              ) : (
-                <span className="inline-flex items-center gap-2 text-[13px] text-fg-2">
-                  <Braces className="size-4" />
-                  暂无声明此服务的插件
-                </span>
-              )}
-            </div>
-          </Card>
-          {!!view.legacyTargets.length && (
-            <Card>
-              <CardHeader
-                title="原有 Webhook"
-                description="允许从未绑定来源的凭据通过 /notify 和 /gotify 发送到原有通知目标。"
-                action={
-                  <Switch
-                    aria-label="启用原有 Webhook"
-                    checked={config.legacy}
-                    disabled={saving}
-                    onCheckedChange={(legacy) => save({ ...config, legacy })}
-                  />
-                }
-              />
-              <p className="break-all px-5 pb-4 font-mono text-xs text-fg-2">
-                {view.legacyTargets.join('、')}
-              </p>
-            </Card>
-          )}
-        </>
+        <Card>
+          <CardHeader
+            title="插件来源"
+            description="在插件中声明 notifications 服务，调用 publish 提交通知。"
+          />
+          <div className="flex flex-wrap items-center gap-2 px-5 pb-5">
+            {view.publishers.length ? (
+              view.publishers.map((name) => <Badge key={name}>{name}</Badge>)
+            ) : (
+              <span className="inline-flex items-center gap-2 text-[13px] text-fg-2">
+                <Braces className="size-4" />
+                暂无声明此服务的插件
+              </span>
+            )}
+          </div>
+        </Card>
       )}
     </div>
   )

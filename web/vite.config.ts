@@ -11,7 +11,6 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': { target: backend, changeOrigin: false, ws: true },
-      '^/plugins/[^/]+/': { target: backend, changeOrigin: false },
       // Plugin page files come from the backend; `_`-prefixed paths (the page SDK) are the panel's own public files.
       '^/plugin-pages/[^_]': { target: backend, changeOrigin: false },
     },

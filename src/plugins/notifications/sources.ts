@@ -43,13 +43,12 @@ function checkDepth(value: unknown, depth: number) {
 export function authenticate(
   credentials: PluginCredentials,
   request: Request,
-  format: Preset,
+  source: Source,
   bytes: Buffer,
-  allowed?: string[],
 ): PluginCredentialInfo {
-  const filter = { group: 'ingest' }
+  const filter = { group: 'webhook' }
   let matched: PluginCredentialInfo | undefined
-  if (format === 'github') {
+  if (source.preset === 'github') {
     const signature = request.headers.get('x-hub-signature-256') ?? ''
     for (const { value, ...info } of credentials.readAll(filter)) {
       const digest = createHmac('sha256', value).update(bytes).digest('hex')
@@ -57,13 +56,13 @@ export function authenticate(
     }
   } else {
     matched = credentials.bearer(request, filter)
-    if (!matched && format === 'gotify')
+    if (!matched && source.preset === 'gotify')
       matched = credentials.match(
         request.headers.get('x-gotify-key') ?? new URL(request.url).searchParams.get('token'),
         filter,
       )
   }
-  if (!matched || (allowed && !allowed.includes(matched.id))) throw new NotificationError('入站凭据无效', 401)
+  if (!matched || !source.credentials.includes(matched.id)) throw new NotificationError('入站凭据无效', 401)
   return matched
 }
 
@@ -170,10 +169,7 @@ export function normalize(
   const body: Record<string, unknown> = object
     ? (payload as Record<string, unknown>)
     : { value: payload, ...(typeof payload === 'string' && { content: payload }) }
-  const mapped =
-    source.id === 'legacy'
-      ? { title: body.title, content: source.preset === 'gotify' ? body.message : body.content }
-      : preset(source.preset, body, eventType)
+  const mapped = preset(source.preset, body, eventType)
   for (const [key, path] of Object.entries(source.mapping)) {
     const value = field(payload, path)
     if (value === undefined) continue

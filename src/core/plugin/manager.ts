@@ -131,7 +131,6 @@ export class PluginManager {
   private readonly serviceProviders = new Map<string, string>()
   private readonly files = new Map<string, Entry>()
   private readonly duplicates: Entry[] = []
-  private readonly replacedFiles = new Map<string, readonly string[]>()
   private readonly uninstalling = new Set<string>()
   private readonly watchers: FSWatcher[] = []
   private readonly packageUpdateSubscribers = new Set<(state: PluginState) => void>()
@@ -195,10 +194,9 @@ export class PluginManager {
     )
   }
 
-  register(definition: PluginDefinition, options?: { replacesFileVersions: readonly string[] }): void {
+  register(definition: PluginDefinition): void {
     if (this.started) throw new PluginError('Built-in plugins must be registered before App.start()')
     this.add(validateDefinition(definition), 'builtin')
-    if (options) this.replacedFiles.set(definition.name, options.replacesFileVersions)
   }
 
   list(): PluginState[] {
@@ -872,11 +870,6 @@ export class PluginManager {
         const imported = await importPlugin(path)
         try {
           const definition = validateDefinition(imported.value)
-          if (definition.version && this.replacedFiles.get(definition.name)?.includes(definition.version)) {
-            imported.release()
-            this.app.logger.info({ plugin: definition.name, path }, '使用内置版本，已跳过旧版文件插件')
-            continue
-          }
           if (!this.entries.has(definition.name)) await this.initializeDefaultOnNewBots(definition)
           this.add(definition, 'file', path, imported.files, imported.release)
         } catch (error) {

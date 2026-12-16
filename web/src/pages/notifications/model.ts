@@ -39,7 +39,7 @@ export type {
   TargetGroup,
   Template,
 } from '../../../../src/plugins/notifications/contracts.ts'
-export const owner = 'webhook-inbox'
+export const owner = 'notifications'
 export const configKey = ['notifications', 'config']
 export const logKey = ['notifications', 'records']
 export const getCenter = () => api.ext<CenterView>(owner, 'GET', '/config')
@@ -47,7 +47,7 @@ export function useCredentials() {
   return useQuery({ queryKey: ['pluginCredentials', owner], queryFn: () => api.pluginCredentials(owner) })
 }
 export function endpoint(source: Source) {
-  return `${location.origin}/plugins/${owner}/in/${source.id}`
+  return `${location.origin}/api/notifications/${source.id}`
 }
 export const presets: Record<Preset, string> = {
   json: '通用 JSON',

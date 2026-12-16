@@ -76,7 +76,7 @@ npm run dev
 
 - `http` 提供 `fetch`、`json`、`text`、`buffer` 服务，支持代理、超时和响应体大小限制。需要缓存时可用 `ctx.store.set(key, value, { ttl: '1h' })`。
 - `history` 记录收到和发出的消息及分发追踪，并提供按会话查询、搜索、分页和 JSONL 导出接口。默认保留 7 天、最多 100000 条消息，忽略调试台的 `virtual` 平台。
-- `webhook-inbox` 提供[通知中心](#通知中心)，从 Webhook 和插件接收通知，按来源、凭据、分类和内容投递到指定的机器人会话。默认启用。
+- `notifications` 提供[通知中心](#通知中心)，从 Webhook 和插件接收通知，按来源、凭据、分类和内容投递到指定的机器人会话。默认启用。
 - `long-message` 对过长的纯文本消息优先使用合并转发；可配置为图片或分段发送，并为不同群覆盖配置。图片策略及不支持 Markdown 的平台可使用可选的 `render` 服务。
 
 插件可以声明 `inject: ['http']` 或 `inject: ['history']`，然后通过 `ctx.inject('http')` 或 `ctx.inject('history')` 使用相应服务。完整默认配置见示例配置文件。
@@ -117,9 +117,9 @@ curl -X POST http://127.0.0.1:5140/api/v1/send \
 ## 通知中心
 
 1. 在「运维 → 通知中心 → 消息来源」创建来源，选择接入格式并绑定一个或多个入站凭据。可直接在编辑页生成或导入凭据。每个凭据只绑定一个来源。
-2. 在「路由规则」添加条件和接收会话。在目标机器人及群组上启用 `webhook-inbox`。可用「目标组」复用会话，手动输入时使用完整的 `platform:selfId:group:id` 或 `platform:selfId:private:id`，也可选择已知话题。
+2. 在「路由规则」添加条件和接收会话。在目标机器人及群组上启用 `notifications`。可用「目标组」复用会话，手动输入时使用完整的 `platform:selfId:group:id` 或 `platform:selfId:private:id`，也可选择已知话题。
 3. 在「测试路由」选择来源、凭据和样例，检查标准化结果、每个条件和各会话的消息预览。模拟只读。确认发送测试消息后会立即发送到真实会话，跳过限流、去重、延时和汇总。测试记录单独标记。
-4. 从来源复制接收地址，向 `POST /plugins/webhook-inbox/in/<来源 ID>` 发送 UTF-8 JSON。使用反向代理时需要公开该路径。通用 JSON 的最小请求体是 `{"content":"服务已恢复"}`，请求头使用 `Authorization: Bearer <入站凭据>`。
+4. 从来源复制接收地址，向 `POST /api/notifications/<来源 ID>` 发送 UTF-8 JSON。使用反向代理时需要公开该路径。通用 JSON 的最小请求体是 `{"content":"服务已恢复"}`，请求头使用 `Authorization: Bearer <入站凭据>`。每个地址只接受该来源绑定的有效凭据。
 
 | 接入格式 | 鉴权和字段 |
 | --- | --- |
@@ -139,12 +139,6 @@ curl -X POST http://127.0.0.1:5140/api/v1/send \
 - 脚本入口为 `export default function route(event, state)`。`event.source` 为来源 ID，`event.credentialId` 为凭据 ID。返回 `{ targets: ['运维团队'], template: '告警', title: event.title, content: event.content }`，可以按名称或 ID 选择已有目标组与模板，省略字段沿用规则的设置。`{ action: 'skip' }` 跳过本条继续匹配，`{ action: 'ignore' }` 按忽略处理。每条脚本有 16 KiB 的持久 JSON 状态，修改脚本时重置。配置历史可回滚最近 30 个版本。
 - 可按规则开启相同消息去重、限流、免打扰、短时合并或每日汇总。离线和限流可设 0 至 5 次自动重试。对于结果不明或部分送达的会话，核对回执后单独确认重试。
 - 专用入口接收成功后，待投递返回 HTTP 202。响应中的 `id` 对应通知记录，`status`、`delivered`、`failed`、`pending` 反映当前进度。插件通过 [notifications 服务](docs/guide/plugin.md#向通知中心提交通知) 提交，来源标识为 `plugin:插件名`。
-
-### 迁移原有 Webhook
-
-内置插件沿用 `webhook-inbox` 和 `ingest` 凭据用途。外置文件插件 1.0.0、1.1.0 与内置版同时存在时，框架采用内置版。`/plugins/webhook-inbox/notify` 和 `/plugins/webhook-inbox/gotify` 保留原有的通知目标、机器人覆盖和标题前缀。可在「消息来源」关闭原有转发。
-
-把原有凭据绑定到相应的通用 JSON 或 Gotify 来源后，原地址也会使用新规则。已绑定过的凭据解除绑定后需要重新绑定才能继续投递。新来源的专用地址只接受其绑定的凭据。
 
 ## 内置命令
 

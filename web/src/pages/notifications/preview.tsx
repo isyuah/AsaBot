@@ -111,8 +111,6 @@ export function Simulator({
   const client = useQueryClient()
   const credentials = useCredentials()
   const options = sourceOptions(view)
-  if (view.legacyTargets.length && view.config.legacy)
-    options.push({ value: 'legacy', label: '原有 Webhook' })
   if (!options.some((item) => item.value === 'plugin:example'))
     options.push({ value: 'plugin:example', label: '模拟插件 · example' })
   const [source, setSource] = useState(

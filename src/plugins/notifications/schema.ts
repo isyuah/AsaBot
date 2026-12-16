@@ -177,7 +177,6 @@ export const routingSchema = z.strictObject({
       }),
     )
     .max(200),
-  legacy: z.boolean(),
 }) satisfies z.ZodType<RoutingConfig>
 
 export function validateConfig(config: RoutingConfig) {
@@ -191,8 +190,6 @@ export function validateConfig(config: RoutingConfig) {
   const credentials = config.sources.flatMap((s) => s.credentials)
   if (new Set(credentials).size !== credentials.length)
     throw new NotificationError('每个入站凭据只能绑定一个来源')
-  for (const source of config.sources)
-    if (source.id === 'legacy') throw new NotificationError('该来源 ID 已保留')
   for (const template of config.templates) {
     for (const address of [template.image, template.link]) {
       if (!address || address.includes('{{')) continue
@@ -214,7 +211,7 @@ export function validateConfig(config: RoutingConfig) {
       for (const item of group.items) {
         if (item.field === 'source' && ['eq', 'in', 'neq'].includes(item.op))
           for (const key of valuesOf(item.value))
-            if (key !== 'legacy' && !key.startsWith('plugin:') && !config.sources.some((s) => s.id === key))
+            if (!key.startsWith('plugin:') && !config.sources.some((s) => s.id === key))
               throw invalid('引用的来源不存在，请先调整规则')
       }
   }

@@ -10,7 +10,7 @@ import type {
   Source,
 } from '../src/plugins/notifications/contracts.ts'
 
-const plugin = 'webhook-inbox'
+const plugin = 'notifications'
 const target = 'virtual:10000:group:alerts'
 const other = 'virtual:10000:private:ops'
 const base: Rule = {
@@ -24,12 +24,12 @@ const base: Rule = {
   groups: [],
   targets: [target],
 }
-const empty: RoutingConfig = { rules: [], sources: [], templates: [], groups: [], legacy: false }
+const empty: RoutingConfig = { rules: [], sources: [], templates: [], groups: [] }
 const disposers: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const dispose of disposers.splice(0)) await dispose()
 })
-async function fixture(legacy = false) {
+async function fixture() {
   let api: NotificationService | undefined
   const caller = definePlugin({
     name: 'monitor',
@@ -40,14 +40,7 @@ async function fixture(legacy = false) {
   })
   const t = await createTestApp({
     plugins: [caller],
-    config: {
-      plugins: {
-        [plugin]: {
-          enabled: true,
-          config: { targets: legacy ? ['virtual:group:room'] : [], titlePrefix: '签到' },
-        },
-      },
-    },
+    config: { server: { port: 0, panelPassword: randomUUID() } },
   })
   disposers.push(t.dispose)
   function panel(path: string, body?: unknown, method = body ? 'POST' : 'GET') {
@@ -65,12 +58,11 @@ async function fixture(legacy = false) {
   }
   function credential(label: string) {
     const value = randomUUID()
-    return { ...t.app.storage.credentials.create(plugin, 'ingest', label, value), value }
+    return { ...t.app.storage.credentials.create(plugin, 'webhook', label, value), value }
   }
-  async function post(path: string, body: unknown, headers: Record<string, string>) {
-    const route = t.app.getPluginRoute(plugin)
-    if (!route) throw new Error('missing route')
-    return route.request(path, { method: 'POST', body: JSON.stringify(body), headers })
+  const origin = `http://127.0.0.1:${t.app.server?.address()?.port}`
+  function post(path: string, body: unknown, headers: Record<string, string>) {
+    return fetch(origin + path, { method: 'POST', body: JSON.stringify(body), headers })
   }
   function publish(content: string, key?: string) {
     if (!api) throw new Error('missing service')
@@ -80,8 +72,8 @@ async function fixture(legacy = false) {
 }
 
 describe('通知中心', () => {
-  it('never falls back to legacy broadcast after removing a source or unbinding a credential', async () => {
-    const { credential, configure, post, sends } = await fixture(true)
+  it('requires an enabled source and its current credential, and only sends to matched targets', async () => {
+    const { credential, configure, post, sends } = await fixture()
     const token = credential('current')
     const source: Source = {
       id: 'custom',
@@ -91,12 +83,22 @@ describe('通知中心', () => {
       preset: 'json',
       mapping: { content: '0.消息' },
     }
-    const headers = { Authorization: `Bearer ${token.value}` }
-    await configure({ ...empty, legacy: true, sources: [source], rules: [base] })
-    expect((await post('/notify', [{ 消息: 'hello' }], headers)).status).toBe(200)
+    const send = () =>
+      post('/api/notifications/custom', [{ 消息: 'hello' }], { Authorization: `Bearer ${token.value}` })
+    expect((await send()).status).toBe(404)
+    await configure({ ...empty, sources: [source] })
+    expect(await (await send()).json()).toMatchObject({ status: 'unmatched', pending: 0, delivered: 0 })
+    const config = { ...empty, sources: [source], rules: [base] }
+    await configure(config, 1)
+    expect((await send()).status).toBe(202)
+    await vi.waitFor(() => expect(sends).toHaveLength(1))
     expect(sends[0]?.target).toBe('alerts')
-    await configure({ ...empty, legacy: true }, 1)
-    expect((await post('/notify', { content: 'hello' }, headers)).status).toBe(401)
+    await configure({ ...config, sources: [{ ...source, credentials: [credential('new').id] }] }, 2)
+    expect((await send()).status).toBe(401)
+    await configure({ ...config, sources: [{ ...source, enabled: false }] }, 3)
+    expect((await send()).status).toBe(404)
+    await configure(empty, 4)
+    expect((await send()).status).toBe(404)
     expect(sends).toHaveLength(1)
   })
   it('normalizes monitoring alerts, renders variants and previews delays without mutating delivery state', async () => {
@@ -186,13 +188,35 @@ describe('通知中心', () => {
     const record: LogDetail = await (await panel(`/records/${result.id}`)).json()
     expect(record.deliveries[0]).toMatchObject({ status: 'sent', attempts: 2 })
   }, 10000)
-  it('keeps existing targets, title prefixes and both legacy entry points', async () => {
-    const { credential, post, sends } = await fixture(true)
-    const { value } = credential('legacy')
-    expect((await post('/notify', { content: 'ok' }, {})).status).toBe(401)
-    expect((await post('/notify', { content: 'ok' }, { Authorization: `Bearer ${value}` })).status).toBe(200)
-    expect((await post(`/gotify?token=${value}`, { title: '完成', message: 'ok' }, {})).status).toBe(200)
-    expect(sends.map((s) => plainText(s.message))).toEqual(['【签到】\nok', '【签到 完成】\nok'])
+  it('serves Gotify only at the configured source while the notification plugin is active', async () => {
+    const { t, credential, configure, post, sends } = await fixture()
+    const token = credential('gotify')
+    await configure({
+      ...empty,
+      sources: [
+        { name: '监控', id: 'ops', preset: 'gotify', credentials: [token.id], enabled: true, mapping: {} },
+      ],
+      rules: [base],
+    })
+    const body = { title: '完成', message: 'ok', priority: 8 }
+    const headers = { 'X-Gotify-Key': token.value }
+    const path = '/api/notifications/ops'
+    for (const url of [
+      '/plugins/webhook-inbox/notify',
+      '/plugins/webhook-inbox/gotify',
+      '/plugins/webhook-inbox/in/ops',
+      '/plugins/notifications/ops',
+    ])
+      expect((await post(url, body, headers)).status).toBe(404)
+    expect((await post(path, body, {})).status).toBe(401)
+    expect((await post(path, body, headers)).status).toBe(202)
+    await vi.waitFor(() => expect(sends).toHaveLength(1))
+    expect(plainText(sends[0]?.message ?? [])).toBe('【完成】\nok')
+    await t.app.plugins.disable(plugin)
+    expect((await post(path, body, headers)).status).toBe(404)
+    await t.app.plugins.enable(plugin)
+    expect((await post(`${path}?token=${token.value}`, body, {})).status).toBe(202)
+    await vi.waitFor(() => expect(sends).toHaveLength(2))
   })
   it('routes verified credentials and mapped fields, persists config and deduplicates identical destinations and requests', async () => {
     const { t, credential, post, configure, panel, sends } = await fixture()
@@ -244,7 +268,10 @@ describe('通知中心', () => {
     await t.app.plugins.reload(plugin)
     const body = { alert: { message: 'full', name: 'disk', usage: 91 } }
     const send = (value: string) =>
-      post('/in/server', body, { Authorization: `Bearer ${value}`, 'Idempotency-Key': 'event1' })
+      post('/api/notifications/server', body, {
+        Authorization: `Bearer ${value}`,
+        'Idempotency-Key': 'event1',
+      })
     expect((await send(unbound.value)).status).toBe(401)
     const [first, again] = await Promise.all([send(a.value), send(a.value)])
     expect((await first.json()).id).toBe((await again.json()).id)
@@ -267,7 +294,7 @@ describe('通知中心', () => {
     const body = { repository: { full_name: 'my/repo' }, release: { name: 'beta', body: 'hello' } }
     const sign = `sha256=${createHmac('sha256', token.value).update(JSON.stringify(body)).digest('hex')}`
     const send = (type: string, signature: string) =>
-      post('/in/repo', body, { 'x-github-event': type, 'x-hub-signature-256': signature })
+      post('/api/notifications/repo', body, { 'x-github-event': type, 'x-hub-signature-256': signature })
     expect((await send('release', 'invalid')).status).toBe(401)
     expect((await send('ping', sign)).status).toBe(200)
     expect(sends).toHaveLength(0)

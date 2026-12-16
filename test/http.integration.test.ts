@@ -228,7 +228,7 @@ describe('HTTP service contract', () => {
     })
     expect(plugins).toContainEqual(
       expect.objectContaining({
-        name: 'webhook-inbox',
+        name: 'notifications',
         source: 'builtin',
         state: 'active',
         provides: ['notifications'],

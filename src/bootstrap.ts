@@ -35,10 +35,11 @@ export function createApp(config: Config, options: CreateAppOptions = {}): App {
   app.plugins.register(http)
   app.plugins.register(history)
   app.plugins.register(longMessage)
-  app.plugins.register(createNotifications(app), { replacesFileVersions: ['1.0.0', '1.1.0'] })
+  const notifications = createNotifications(app)
+  app.plugins.register(notifications.plugin)
   for (const definition of adapters) app.connections.register(definition, 'builtin')
   for (const { definition, source } of options.adapters ?? []) app.connections.register(definition, source)
   app.connections.validate(config.connections)
-  app.configureServer(() => new HttpServer(app))
+  app.configureServer(() => new HttpServer(app, notifications.webhook))
   return app
 }

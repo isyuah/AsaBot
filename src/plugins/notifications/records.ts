@@ -26,10 +26,6 @@ export const migration = `CREATE TABLE notice_configs (revision INTEGER PRIMARY 
  CREATE INDEX notice_delivery_due ON notice_deliveries(status,due);
  CREATE INDEX notice_delivery_batch ON notice_deliveries(batch,status);`
 
-export const rememberBindings = `CREATE TABLE notice_bound_credentials (id TEXT PRIMARY KEY);
- INSERT OR IGNORE INTO notice_bound_credentials(id)
- SELECT credential.value FROM notice_configs config, json_each(config.body, '$.sources') source, json_each(source.value, '$.credentials') credential;`
-
 export function fingerprint(...values: unknown[]) {
   return createHash('sha256').update(JSON.stringify(values)).digest('hex')
 }
@@ -51,7 +47,7 @@ export function snapshot(db: DatabaseSync, revision?: number): RoutingSnapshot {
       : db.prepare('SELECT * FROM notice_configs WHERE revision=?').get(revision)
   if (row) return { revision: Number(row.revision), config: JSON.parse(String(row.body)) }
   if (revision !== undefined) throw new NotificationError('配置版本不存在', 404)
-  return { revision: 0, config: { legacy: true, sources: [], rules: [], groups: [], templates: [] } }
+  return { revision: 0, config: { sources: [], rules: [], groups: [], templates: [] } }
 }
 export function save(db: DatabaseSync, { config, revision }: RoutingSnapshot) {
   return atomic(db, () => {
@@ -61,8 +57,6 @@ export function save(db: DatabaseSync, { config, revision }: RoutingSnapshot) {
       .prepare('INSERT INTO notice_configs(time,body) VALUES (?,?)')
       .run(Date.now(), JSON.stringify(config))
     db.prepare('DELETE FROM notice_configs WHERE revision <= ?').run(Number(result.lastInsertRowid) - 30)
-    const remember = db.prepare('INSERT OR IGNORE INTO notice_bound_credentials(id) VALUES(?)')
-    for (const source of config.sources) for (const id of source.credentials) remember.run(id)
     for (const before of previous.config.rules) {
       const next = config.rules.find((rule) => rule.id === before.id)
       if (!next || next.script !== before.script || next.action !== before.action)

@@ -1,9 +1,11 @@
+import { Hono } from 'hono'
 import { z } from 'zod'
 import type { App } from '../../core/app.ts'
+import type { Context } from '../../core/plugin/context.ts'
 import { definePlugin } from '../../core/plugin/definition.ts'
-import { createCenter, legacySource } from './center.ts'
+import { createCenter } from './center.ts'
 import type { NotificationService } from './contracts.ts'
-import { detail, history, migration, rememberBindings, snapshot } from './records.ts'
+import { detail, history, migration, snapshot } from './records.ts'
 import { render } from './routing.ts'
 import { check, NotificationError, routingSchema, saveSchema, simulationSchema } from './schema.ts'
 import { authenticate, decode, normalize, pluginInput, readBody, readJson } from './sources.ts'
@@ -32,32 +34,45 @@ const querySchema = z.object({
 })
 const maxConfig = 1024 * 1024
 export function createNotifications(app: App) {
-  return definePlugin({
-    name: 'webhook-inbox',
+  let active: { ctx: Context; center: Awaited<ReturnType<typeof createCenter>> } | undefined
+  const webhook = new Hono()
+  webhook.onError((error, c) => {
+    if (error instanceof NotificationError) return c.json({ error: error.message }, error.status)
+    app.logger.error({ err: error, plugin: 'notifications' }, 'Webhook 接收失败')
+    return c.json({ error: '接收失败' }, 500)
+  })
+  webhook.post('/:id', async (c) => {
+    if (!active) throw new NotificationError('通知中心未启用', 404)
+    const { ctx, center } = active
+    const bytes = await readBody(c.req.raw)
+    if (ctx.lifecycleSignal.aborted) throw new NotificationError('通知中心已重新加载，请重试', 503)
+    const id = c.req.param('id')
+    const source = center.config.sources.find((item) => item.id === id)
+    if (!source?.enabled) throw new NotificationError('来源不可用', 404)
+    const credential = authenticate(ctx.credentials, c.req.raw, source, bytes)
+    const eventType = source.preset === 'github' ? c.req.header('x-github-event') : undefined
+    if (eventType === 'ping') return c.json({ ok: true })
+    const input = normalize(decode(bytes), source, credential.id, eventType)
+    input.key =
+      c.req.header('idempotency-key') ??
+      (source.preset === 'github' ? c.req.header('x-github-delivery') : undefined) ??
+      input.key
+    if (input.key !== undefined && (!input.key.trim() || input.key.length > 256))
+      throw new NotificationError('幂等键长度应为 1 至 256')
+    const result = await center.publish(input, true)
+    const status = result.status === 'failed' ? 502 : result.failed ? 207 : result.pending ? 202 : 200
+    return c.json({ ok: status !== 502, ...result }, status)
+  })
+
+  const plugin = definePlugin({
+    name: 'notifications',
     description: '通知中心 · 接收 Webhook 和插件通知，按规则投递到机器人会话',
     defaultOnNewBots: true,
     credentials: {
-      ingest: { title: '入站 Webhook', description: '为不同调用方单独创建凭据，在通知中心绑定来源。' },
+      webhook: { title: '入站 Webhook', description: '为不同调用方单独创建凭据，在通知中心绑定来源。' },
     },
-    config: z.object({
-      targets: z
-        .array(
-          z
-            .string()
-            .trim()
-            .min(1)
-            .meta({ 'x-asabot-options': { source: 'targets' } }),
-        )
-        .max(10)
-        .default([])
-        .meta({
-          title: '原有通知目标',
-          description: '适用于迁移前的 /notify 和 /gotify。新来源在通知中心配置路由。',
-        }),
-      titlePrefix: z.string().trim().max(50).default('').meta({ title: '原有标题前缀' }),
-    }),
     async setup(ctx) {
-      ctx.migrate([migration, rememberBindings])
+      ctx.migrate([migration])
       const center = await createCenter(ctx, app)
       ctx.provideScoped('notifications', (consumer) => ({
         publish(input) {
@@ -65,53 +80,6 @@ export function createNotifications(app: App) {
           return center.publish(pluginInput(consumer.plugin, input))
         },
       }))
-      ctx.route((router) => {
-        router.onError((error, c) => {
-          if (error instanceof NotificationError) return c.json({ error: error.message }, error.status)
-          ctx.logger.error({ err: error }, 'Webhook 接收失败')
-          return c.json({ error: '接收失败' }, 500)
-        })
-        router.get('/health', (c) => c.json({ ok: true, plugin: ctx.name }))
-        router.on('POST', ['/notify', '/gotify', '/in/:id'], async (c) => {
-          const id = c.req.param('id')
-          const legacy = c.req.path === '/gotify' ? 'gotify' : 'json'
-          const bytes = await readBody(c.req.raw)
-          const config = center.config
-          const declared = config.sources.find((source) => source.id === id)
-          if (id && !declared?.enabled) throw new NotificationError('来源不可用', 404)
-          const credential = authenticate(
-            ctx.credentials,
-            c.req.raw,
-            declared?.preset ?? legacy,
-            bytes,
-            declared?.credentials,
-          )
-          const bound =
-            declared ?? config.sources.find((source) => source.credentials.includes(credential.id))
-          if (bound && (!bound.enabled || (!id && bound.preset !== legacy)))
-            throw new NotificationError('入站凭据无效', 401)
-          if (
-            !bound &&
-            ctx.db.prepare('SELECT 1 FROM notice_bound_credentials WHERE id=?').get(credential.id)
-          )
-            throw new NotificationError('该凭据需要绑定来源', 401)
-          if (!bound && (!config.legacy || !center.legacyTargets().length))
-            throw new NotificationError('尚未配置通知目标', 503)
-          const source = bound ?? legacySource(legacy)
-          const eventType = source.preset === 'github' ? c.req.header('x-github-event') : undefined
-          if (eventType === 'ping') return c.json({ ok: true })
-          const input = normalize(decode(bytes), source, credential.id, eventType)
-          input.key =
-            c.req.header('idempotency-key') ??
-            (source.preset === 'github' ? c.req.header('x-github-delivery') : undefined) ??
-            input.key
-          if (input.key !== undefined && (!input.key.trim() || input.key.length > 256))
-            throw new NotificationError('幂等键长度应为 1 至 256')
-          const result = await center.publish(input, Boolean(id))
-          const status = result.status === 'failed' ? 502 : result.failed ? 207 : result.pending ? 202 : 200
-          return c.json({ ok: status !== 502, ...result }, status)
-        })
-      })
       ctx.panel.route((router) => {
         router.onError((error, c) => {
           if (error instanceof NotificationError)
@@ -166,6 +134,11 @@ export function createNotifications(app: App) {
           return c.json(detail(ctx.db, id))
         })
       })
+      active = { ctx, center }
+      ctx.onDispose(() => {
+        active = undefined
+      })
     },
   })
+  return { plugin, webhook }
 }

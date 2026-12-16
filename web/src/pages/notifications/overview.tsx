@@ -1,4 +1,4 @@
-import { Badge, Button, Card, CardHeader, cn, ErrorState, Skeleton } from '@asabot/panel-ui'
+import { Button, Card, CardHeader, cn, ErrorState, Skeleton } from '@asabot/panel-ui'
 import {
   ArrowRight,
   CheckCircle2,
@@ -25,7 +25,7 @@ export function Overview({
   inspect: (id: string) => void
 }) {
   const query = useRecords()
-  const { sources, rules, groups, legacy } = view.config
+  const { sources, rules, groups } = view.config
   const counts = query.data?.counts ?? {}
   const total = Object.values(counts).reduce((a, b) => a + b, 0)
   const attempts = (counts.sent ?? 0) + (counts.partial ?? 0) + (counts.failed ?? 0)
@@ -47,8 +47,7 @@ export function Overview({
   ]
   const inputs = sources.filter((s) => s.enabled).length + view.publishers.length
   const active = rules.filter((r) => r.enabled).length
-  const original = legacy && view.legacyTargets.length > 0
-  const first = !inputs && !rules.length && !original
+  const first = !inputs && !rules.length
   const steps = [
     {
       section: 'sources',
@@ -90,17 +89,6 @@ export function Overview({
           <Button variant="primary" onClick={() => create('sources')}>
             新建消息来源
             <ArrowRight className="size-4" />
-          </Button>
-        </Card>
-      )}
-      {original && (
-        <Card className="flex flex-wrap items-center gap-3 p-4 text-[13px]">
-          <Badge tone="info">原有 Webhook</Badge>
-          <span className="flex-1 text-fg-2">
-            未绑定来源的旧请求按原配置投递到 {view.legacyTargets.length} 个会话。
-          </span>
-          <Button size="sm" onClick={() => open('sources')}>
-            管理来源
           </Button>
         </Card>
       )}

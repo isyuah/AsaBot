@@ -1,13 +1,11 @@
 import type { App } from '../../core/app.ts'
 import type { Context } from '../../core/plugin/context.ts'
-import { formatTarget, parseTarget } from '../../core/target.ts'
 import type {
   CenterView,
   NotificationResult,
   PreviewInput,
   RoutingConfig,
   RoutingSnapshot,
-  Source,
 } from './contracts.ts'
 import { deliveryIssue, deliveryQueue } from './delivery.ts'
 import { applyPolicy, atomic, cleanup, detail, fingerprint, record, save, snapshot } from './records.ts'
@@ -16,33 +14,13 @@ import { NotificationError, validateConfig } from './schema.ts'
 import { engineFor, type ScriptEngine, validateScripts } from './script.ts'
 import { type Incoming, normalize, pluginInput } from './sources.ts'
 
-export interface LegacyConfig {
-  targets: string[]
-  titlePrefix: string
-}
-export function legacySource(preset: Source['preset']): Source {
-  return { id: 'legacy', name: '原有 Webhook', preset, credentials: [], mapping: {}, enabled: true }
-}
-export async function createCenter(ctx: Context<LegacyConfig>, app: App) {
+export async function createCenter(ctx: Context, app: App) {
   const db = ctx.db
   const timezone = app.config.timezone
   const queue = deliveryQueue(ctx, app)
   let current = snapshot(db)
   let engine = await engineFor(current.config.rules)
   ctx.interval('1h', () => cleanup(db))
-  function legacyTargets() {
-    const bots = ctx.bots
-    const list = bots.length ? bots.flatMap((bot) => ctx.configFor(bot).targets) : ctx.config.targets
-    const targets = new Set<string>()
-    for (const text of list) {
-      const target = parseTarget(text)
-      const candidates = bots.filter((bot) => bot.platform === target.platform)
-      const selfId =
-        target.selfId ?? candidates.find((bot) => bot.status === 'online')?.selfId ?? candidates[0]?.selfId
-      targets.add(formatTarget({ ...target, selfId }))
-    }
-    return [...targets]
-  }
   function view(): CenterView {
     const versions = db
       .prepare('SELECT revision,time FROM notice_configs ORDER BY revision DESC')
@@ -53,7 +31,6 @@ export async function createCenter(ctx: Context<LegacyConfig>, app: App) {
       versions,
       timezone,
       publishers: ctx.serviceConsumers('notifications'),
-      legacyTargets: legacyTargets(),
     }
   }
   async function update(input: RoutingSnapshot) {
@@ -62,7 +39,7 @@ export async function createCenter(ctx: Context<LegacyConfig>, app: App) {
     const nextEngine = await engineFor(config.rules)
     ctx.lifecycleSignal.throwIfAborted()
     validateScripts(nextEngine, config.rules)
-    const known = new Set(ctx.credentials.list({ group: 'ingest' }).map((item) => item.id))
+    const known = new Set(ctx.credentials.list({ group: 'webhook' }).map((item) => item.id))
     for (const source of config.sources)
       for (const id of source.credentials) {
         if (
@@ -81,7 +58,7 @@ export async function createCenter(ctx: Context<LegacyConfig>, app: App) {
       timezone,
       engine: js,
       credentialName(id: string) {
-        credentials ??= new Map(ctx.credentials.list({ group: 'ingest' }).map((c) => [c.id, c.label]))
+        credentials ??= new Map(ctx.credentials.list({ group: 'webhook' }).map((c) => [c.id, c.label]))
         return credentials.get(id) ?? '已撤销凭据'
       },
       readState: (id: string) => {
@@ -91,43 +68,13 @@ export async function createCenter(ctx: Context<LegacyConfig>, app: App) {
         return String(db.prepare('SELECT value FROM notice_state WHERE rule=?').get(id)?.value ?? '{}')
       },
     }
-    if (event.source === 'legacy' && config.legacy) {
-      const targets = legacyTargets()
-      if (targets.length) {
-        const title = [ctx.config.titlePrefix, event.title].filter(Boolean).join(' ')
-        const result = route(
-          { ...event, title },
-          {
-            ...config,
-            rules: [
-              {
-                id: 'legacy',
-                name: '原有通知目标',
-                action: 'send',
-                enabled: true,
-                mode: 'all',
-                conditions: [],
-                groups: [],
-                targets,
-                stop: true,
-              },
-            ],
-          },
-          context,
-        )
-        return result
-      }
-    }
     const result = route(event, config, context)
     if (!test) applyPolicy(db, result.preview, config)
     return result
   }
   function sample(input: PreviewInput, config: RoutingConfig) {
     if (input.source.startsWith('plugin:')) return pluginInput(input.source.slice(7), input.payload)
-    const source =
-      input.source === 'legacy' && config.legacy && legacyTargets().length
-        ? legacySource('json')
-        : config.sources.find((s) => s.id === input.source)
+    const source = config.sources.find((s) => s.id === input.source)
     if (!source) throw new NotificationError('请选择消息来源')
     if (!source.enabled) throw new NotificationError('此消息来源已停用')
     if (input.credentialId && !source.credentials.includes(input.credentialId))
@@ -174,7 +121,6 @@ export async function createCenter(ctx: Context<LegacyConfig>, app: App) {
   }
   return {
     view,
-    legacyTargets,
     sample,
     update,
     preview,
@@ -186,7 +132,7 @@ export async function createCenter(ctx: Context<LegacyConfig>, app: App) {
     test(input: PreviewInput, targets: string[]) {
       const incoming = sample(input, current.config)
       const id = incoming.event.credentialId
-      if (id && !ctx.credentials.list({ group: 'ingest' }).some((credential) => credential.id === id))
+      if (id && !ctx.credentials.list({ group: 'webhook' }).some((credential) => credential.id === id))
         throw new NotificationError('凭据已撤销，请重新选择')
       return publish(incoming, false, targets)
     },

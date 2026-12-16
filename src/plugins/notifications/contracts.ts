@@ -114,7 +114,6 @@ export interface RoutingConfig {
   groups: TargetGroup[]
   templates: Template[]
   rules: Rule[]
-  legacy: boolean
 }
 export interface RoutingSnapshot {
   revision: number
@@ -184,5 +183,4 @@ export interface CenterView extends RoutingSnapshot {
   timezone: string
   publishers: string[]
   versions: { revision: number; time: number }[]
-  legacyTargets: string[]
 }
