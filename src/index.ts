@@ -265,4 +265,4 @@ export type {
   NotificationLevel,
   NotificationResult,
   NotificationService,
-} from './plugins/notifications/contracts.ts'
+} from './plugins/notifications/index.ts'

@@ -26,6 +26,10 @@ export const migration = `CREATE TABLE notice_configs (revision INTEGER PRIMARY 
  CREATE INDEX notice_delivery_due ON notice_deliveries(status,due);
  CREATE INDEX notice_delivery_batch ON notice_deliveries(batch,status);`
 
+export const rememberBindings = `CREATE TABLE notice_bound_credentials (id TEXT PRIMARY KEY);
+ INSERT OR IGNORE INTO notice_bound_credentials(id)
+ SELECT credential.value FROM notice_configs config, json_each(config.body, '$.sources') source, json_each(source.value, '$.credentials') credential;`
+
 export function fingerprint(...values: unknown[]) {
   return createHash('sha256').update(JSON.stringify(values)).digest('hex')
 }
@@ -57,6 +61,8 @@ export function save(db: DatabaseSync, { config, revision }: RoutingSnapshot) {
       .prepare('INSERT INTO notice_configs(time,body) VALUES (?,?)')
       .run(Date.now(), JSON.stringify(config))
     db.prepare('DELETE FROM notice_configs WHERE revision <= ?').run(Number(result.lastInsertRowid) - 30)
+    const remember = db.prepare('INSERT OR IGNORE INTO notice_bound_credentials(id) VALUES(?)')
+    for (const source of config.sources) for (const id of source.credentials) remember.run(id)
     for (const before of previous.config.rules) {
       const next = config.rules.find((rule) => rule.id === before.id)
       if (!next || next.script !== before.script || next.action !== before.action)
@@ -117,7 +123,8 @@ export function history(db: DatabaseSync, status: string, q: string, offset: num
   const where = ` WHERE (?='' OR n.status=?) AND (?='' OR instr(lower(n.title),lower(?)) OR instr(lower(n.source),lower(?)))`
   const params = [status, status, q, q, q]
   const items = db
-    .prepare(`${counts}${where} GROUP BY n.id ORDER BY n.time DESC,n.rowid DESC LIMIT 20 OFFSET ?`)
+    .prepare(`WITH page AS (SELECT n.id FROM notices n ${where} ORDER BY n.time DESC,n.rowid DESC LIMIT 20 OFFSET ?)
+       ${counts} WHERE n.id IN (SELECT id FROM page) GROUP BY n.id ORDER BY n.time DESC,n.rowid DESC`)
     .all(...params, offset)
     .map(summary)
   const total = Number(db.prepare(`SELECT count(*) AS total FROM notices n${where}`).get(...params)?.total)
@@ -133,8 +140,8 @@ export function refresh(db: DatabaseSync, id: string) {
   const status = pending ? 'pending' : failed ? (delivered ? 'partial' : 'failed') : 'sent'
   db.prepare('UPDATE notices SET status=? WHERE id=?').run(status, id)
 }
-function bucket(event: NotificationEvent, item: Destination) {
-  return `${item.ruleId}:${fingerprint(event.source, item.target)}`
+function bucket(event: NotificationEvent, item: Destination, policy: Rule['policy']) {
+  return `${item.ruleId}:${fingerprint(event.source, item.target, policy?.batch, policy?.digest, policy?.quiet, policy?.retries)}`
 }
 function hash(item: Destination) {
   return fingerprint(item.message)
@@ -142,9 +149,10 @@ function hash(item: Destination) {
 export function applyPolicy(db: DatabaseSync, preview: Preview, config: RoutingConfig) {
   const now = Date.parse(preview.event.time)
   for (const item of preview.destinations) {
-    const key = bucket(preview.event, item)
     const policy = config.rules.find((r) => r.id === item.ruleId)?.policy
     if (!policy) continue
+    const key = bucket(preview.event, item, policy)
+    item.due = existingBatch(db, key, item, policy, now)?.due ?? item.due
     if (
       policy.dedup &&
       db
@@ -164,20 +172,22 @@ export function applyPolicy(db: DatabaseSync, preview: Preview, config: RoutingC
     }
   }
 }
-function batchFor(db: DatabaseSync, bucket: string, dest: Destination, policy: Rule['policy'], now: number) {
+function existingBatch(
+  db: DatabaseSync,
+  bucket: string,
+  dest: Destination,
+  policy: Rule['policy'],
+  now: number,
+) {
   if (policy?.batch || policy?.digest) {
     const next = db
       .prepare(
         `SELECT batch,due FROM notice_deliveries WHERE bucket=? AND status='pending' AND attempts=0 AND due>?
-          GROUP BY batch,due HAVING count(*)<50 AND sum(length(message))<20000 ORDER BY due LIMIT 1`,
+          GROUP BY batch,due HAVING count(*)<50 AND sum(length(message))+?<=20000 ORDER BY due LIMIT 1`,
       )
-      .get(bucket, now)
-    if (next) {
-      dest.due = Number(next.due)
-      return String(next.batch)
-    }
+      .get(bucket, now, JSON.stringify(dest.message).length)
+    if (next) return { id: String(next.batch), due: Number(next.due) }
   }
-  return randomUUID()
 }
 export function record(
   db: DatabaseSync,
@@ -216,8 +226,8 @@ export function record(
   const batches = new Map<string, number>()
   for (const item of destinations) {
     const policy = config.rules.find((r) => r.id === item.ruleId)?.policy
-    const group = test ? id : bucket(event, item)
-    const batch = test ? randomUUID() : batchFor(db, group, item, policy, time)
+    const group = test ? id : bucket(event, item, policy)
+    const batch = test ? randomUUID() : (existingBatch(db, group, item, policy, time)?.id ?? randomUUID())
     const due = test ? time : item.due
     db.prepare(
       `INSERT INTO notice_deliveries(notice,target,rule,bucket,fingerprint,created,due,batch,status,retries,error,message) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,

@@ -19,7 +19,7 @@ export function check<T>(schema: z.ZodType<T>, value: unknown): T {
 export const levels = ['debug', 'info', 'warning', 'error', 'critical'] as const
 export const notificationSchema = z.strictObject({
   title: z.string().trim().max(200).default(''),
-  content: z.string().trim().min(1, '请提供消息正文').max(20000),
+  content: z.string({ error: '请提供正文或配置正文字段映射' }).trim().min(1, '请提供消息正文').max(20000),
   level: z.enum(levels).default('info'),
   category: z.string().trim().max(120).default(''),
   tags: z.array(z.string().trim().min(1).max(120)).max(64).default([]),
@@ -32,7 +32,7 @@ const path = z
   .string()
   .trim()
   .max(240)
-  .regex(/^[\w-]+(?:\.[\w-]+)*$/u, '字段路径示例为 alert.labels.name')
+  .regex(/^(?:\$|[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*)$/u, '字段路径示例为 alert.labels.name')
 const targets = z
   .array(
     z
@@ -193,6 +193,14 @@ export function validateConfig(config: RoutingConfig) {
     throw new NotificationError('每个入站凭据只能绑定一个来源')
   for (const source of config.sources)
     if (source.id === 'legacy') throw new NotificationError('该来源 ID 已保留')
+  for (const template of config.templates) {
+    for (const address of [template.image, template.link]) {
+      if (!address || address.includes('{{')) continue
+      const url = URL.parse(address)
+      if (url?.protocol !== 'https:' || url.username || url.password)
+        throw new NotificationError(`${template.name} · 图片和链接需使用 HTTPS 地址`)
+    }
+  }
   for (const rule of config.rules) {
     const invalid = (message: string) => new NotificationError(`${rule.name} · ${message}`)
     if (rule.action === 'send' && !rule.groups.length && !rule.targets.length)

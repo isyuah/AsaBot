@@ -80,6 +80,112 @@ async function fixture(legacy = false) {
 }
 
 describe('通知中心', () => {
+  it('never falls back to legacy broadcast after removing a source or unbinding a credential', async () => {
+    const { credential, configure, post, sends } = await fixture(true)
+    const token = credential('current')
+    const source: Source = {
+      id: 'custom',
+      name: '自定义',
+      credentials: [token.id],
+      enabled: true,
+      preset: 'json',
+      mapping: { content: '0.消息' },
+    }
+    const headers = { Authorization: `Bearer ${token.value}` }
+    await configure({ ...empty, legacy: true, sources: [source], rules: [base] })
+    expect((await post('/notify', [{ 消息: 'hello' }], headers)).status).toBe(200)
+    expect(sends[0]?.target).toBe('alerts')
+    await configure({ ...empty, legacy: true }, 1)
+    expect((await post('/notify', { content: 'hello' }, headers)).status).toBe(401)
+    expect(sends).toHaveLength(1)
+  })
+  it('normalizes monitoring alerts, renders variants and previews delays without mutating delivery state', async () => {
+    const { credential, configure, panel, sends } = await fixture()
+    const sources: Source[] = (['grafana', 'kuma'] as const).map((preset) => ({
+      id: preset,
+      name: preset,
+      credentials: [credential(preset).id],
+      enabled: true,
+      preset,
+      mapping: {},
+    }))
+    const config: RoutingConfig = {
+      ...empty,
+      sources,
+      templates: [
+        {
+          id: 'details',
+          name: '告警摘要',
+          body: '{{title}}',
+          format: 'markdown',
+          variants: { virtual: '{{category}} · {{content}}' },
+        },
+      ],
+      rules: [
+        {
+          ...base,
+          template: 'details',
+          policy: { digest: '10:00', quiet: '09:00-11:00' },
+          conditions: [
+            {
+              mode: 'any',
+              items: [
+                { field: 'title', op: 'regex', value: '^CPU' },
+                { field: 'tags', op: 'all', value: '服务,critical' },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    await configure(config)
+    const payload = {
+      status: 'firing',
+      title: 'CPU',
+      message: '满载',
+      commonLabels: { severity: 'critical', alertname: '服务' },
+    }
+    const preview: Preview = await (await panel('/preview', { source: 'grafana', payload })).json()
+    expect(preview.event.level).toBe('critical')
+    expect(preview.destinations[0]?.message).toMatchObject({ body: 'firing · 满载', format: 'markdown' })
+    expect(new Date(preview.destinations[0]?.due ?? 0).getHours()).toBe(11)
+    const up: Preview = await (
+      await panel('/preview', {
+        source: 'kuma',
+        payload: { monitor: { name: '主页' }, msg: '已恢复', heartbeat: { status: 1 } },
+      })
+    ).json()
+    expect(up.event).toMatchObject({ title: '主页', category: 'up', level: 'info' })
+    expect(up.destinations).toHaveLength(0)
+    expect((await (await panel('/records')).json()).total).toBe(0)
+    const test = { source: 'grafana', payload, revision: 1, targets: [other] }
+    expect((await panel('/test', test)).status).toBe(409)
+    expect(sends).toHaveLength(0)
+    expect((await panel('/test', { ...test, targets: [target] })).status).toBe(200)
+    expect(sends).toHaveLength(1)
+  })
+  it('retries offline destinations after the account comes back and does not count test sends toward the rate limit', async () => {
+    const { t, configure, panel, publish, sends } = await fixture()
+    await configure({ ...empty, rules: [{ ...base, policy: { limit: 1, window: 300, retries: 1 } }] })
+    expect(
+      (
+        await panel('/test', {
+          source: 'plugin:monitor',
+          payload: { content: 'trial' },
+          revision: 1,
+          targets: [target],
+        })
+      ).status,
+    ).toBe(200)
+    t.app.unregisterBot(t.mock.bot)
+    const result = await publish('first')
+    expect(result.pending).toBe(1)
+    expect((await publish('second')).status).toBe('suppressed')
+    t.app.registerBot(t.mock.bot)
+    await vi.waitFor(() => expect(sends).toHaveLength(2), { timeout: 7500 })
+    const record: LogDetail = await (await panel(`/records/${result.id}`)).json()
+    expect(record.deliveries[0]).toMatchObject({ status: 'sent', attempts: 2 })
+  }, 10000)
   it('keeps existing targets, title prefixes and both legacy entry points', async () => {
     const { credential, post, sends } = await fixture(true)
     const { value } = credential('legacy')
@@ -191,7 +297,16 @@ describe('通知中心', () => {
     ])
     expect(sends[0]?.target).toBe('ops')
     await configure({ ...config, rules: [{ ...base, action: 'script', script: 'while (true) {}' }] }, 1)
-    expect((await publish('stuck')).status).toBe('failed')
+    const stuck = await publish('stuck')
+    expect(stuck.status).toBe('failed')
+    expect((await (await panel(`/records/${stuck.id}`)).json()).error).toContain('脚本执行超时')
+    const invalid = await panel(
+      '/config',
+      { revision: 2, config: { ...config, rules: [{ ...base, action: 'script', script: 'return {' }] } },
+      'PUT',
+    )
+    expect(invalid.status).toBe(400)
+    expect((await invalid.json()).error.message).toContain('脚本语法错误')
     expect(sends).toHaveLength(2)
   })
   it('records unmatched, ignored and suppressed messages and retries only failed deliveries', async () => {

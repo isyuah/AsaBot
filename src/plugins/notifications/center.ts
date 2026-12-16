@@ -9,7 +9,7 @@ import type {
   RoutingSnapshot,
   Source,
 } from './contracts.ts'
-import { deliveryQueue } from './delivery.ts'
+import { deliveryIssue, deliveryQueue } from './delivery.ts'
 import { applyPolicy, atomic, cleanup, detail, fingerprint, record, save, snapshot } from './records.ts'
 import { route } from './routing.ts'
 import { NotificationError, validateConfig } from './schema.ts'
@@ -36,9 +36,9 @@ export async function createCenter(ctx: Context<LegacyConfig>, app: App) {
     const targets = new Set<string>()
     for (const text of list) {
       const target = parseTarget(text)
+      const candidates = bots.filter((bot) => bot.platform === target.platform)
       const selfId =
-        target.selfId ??
-        bots.find((bot) => bot.platform === target.platform && bot.status === 'online')?.selfId
+        target.selfId ?? candidates.find((bot) => bot.status === 'online')?.selfId ?? candidates[0]?.selfId
       targets.add(formatTarget({ ...target, selfId }))
     }
     return [...targets]
@@ -76,11 +76,20 @@ export async function createCenter(ctx: Context<LegacyConfig>, app: App) {
     return view()
   }
   function plan({ event }: Incoming, config: RoutingConfig, js: ScriptEngine | undefined, test: boolean) {
+    let credentials: Map<string, string> | undefined
     const context = {
       timezone,
       engine: js,
-      readState: (id: string) =>
-        String(db.prepare('SELECT value FROM notice_state WHERE rule=?').get(id)?.value ?? '{}'),
+      credentialName(id: string) {
+        credentials ??= new Map(ctx.credentials.list({ group: 'ingest' }).map((c) => [c.id, c.label]))
+        return credentials.get(id) ?? '已撤销凭据'
+      },
+      readState: (id: string) => {
+        const saved = current.config.rules.find((rule) => rule.id === id)
+        const draft = config.rules.find((rule) => rule.id === id)
+        if (saved?.script !== draft?.script) return '{}'
+        return String(db.prepare('SELECT value FROM notice_state WHERE rule=?').get(id)?.value ?? '{}')
+      },
     }
     if (event.source === 'legacy' && config.legacy) {
       const targets = legacyTargets()
@@ -116,8 +125,11 @@ export async function createCenter(ctx: Context<LegacyConfig>, app: App) {
   function sample(input: PreviewInput, config: RoutingConfig) {
     if (input.source.startsWith('plugin:')) return pluginInput(input.source.slice(7), input.payload)
     const source =
-      input.source === 'legacy' ? legacySource('json') : config.sources.find((s) => s.id === input.source)
+      input.source === 'legacy' && config.legacy && legacyTargets().length
+        ? legacySource('json')
+        : config.sources.find((s) => s.id === input.source)
     if (!source) throw new NotificationError('请选择消息来源')
+    if (!source.enabled) throw new NotificationError('此消息来源已停用')
     if (input.credentialId && !source.credentials.includes(input.credentialId))
       throw new NotificationError('凭据不属于此来源')
     return normalize(input.payload, source, input.credentialId ?? source.credentials[0], input.eventType)
@@ -126,10 +138,18 @@ export async function createCenter(ctx: Context<LegacyConfig>, app: App) {
     validateConfig(config)
     const js = await engineFor(config.rules)
     ctx.lifecycleSignal.throwIfAborted()
+    validateScripts(js, config.rules)
     const result = plan(sample(input, config), config, js, false)
+    for (const dest of result.preview.destinations)
+      dest.warning = deliveryIssue(app, ctx.name, dest.target)?.message
     return result.preview
   }
-  async function publish(input: Incoming, background = false, test = false): Promise<NotificationResult> {
+  async function publish(
+    input: Incoming,
+    background = false,
+    testTargets?: string[],
+  ): Promise<NotificationResult> {
+    const test = testTargets !== undefined
     ctx.lifecycleSignal.throwIfAborted()
     const key =
       !test && input.key ? fingerprint(input.event.source, input.event.credentialId, input.key) : null
@@ -139,6 +159,12 @@ export async function createCenter(ctx: Context<LegacyConfig>, app: App) {
     else {
       const config = current.config
       const { preview, states } = plan(input, config, engine, test)
+      if (
+        testTargets &&
+        (!testTargets.length ||
+          JSON.stringify(testTargets) !== JSON.stringify(preview.destinations.map((d) => d.target)))
+      )
+        throw new NotificationError('投递目标已变更，请重新模拟', 409)
       const saved = atomic(db, () => record(db, preview, states, config, key, test))
       id = saved.id
       await queue.dispatch(saved.batches, background)
@@ -149,6 +175,7 @@ export async function createCenter(ctx: Context<LegacyConfig>, app: App) {
   return {
     view,
     legacyTargets,
+    sample,
     update,
     preview,
     publish,
@@ -156,6 +183,12 @@ export async function createCenter(ctx: Context<LegacyConfig>, app: App) {
     get config() {
       return current.config
     },
-    test: (input: PreviewInput) => publish(sample(input, current.config), false, true),
+    test(input: PreviewInput, targets: string[]) {
+      const incoming = sample(input, current.config)
+      const id = incoming.event.credentialId
+      if (id && !ctx.credentials.list({ group: 'ingest' }).some((credential) => credential.id === id))
+        throw new NotificationError('凭据已撤销，请重新选择')
+      return publish(incoming, false, targets)
+    },
   }
 }

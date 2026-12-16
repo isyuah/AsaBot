@@ -3,16 +3,27 @@ import type { App } from '../../core/app.ts'
 import { definePlugin } from '../../core/plugin/definition.ts'
 import { createCenter, legacySource } from './center.ts'
 import type { NotificationService } from './contracts.ts'
-import { detail, history, migration, snapshot } from './records.ts'
+import { detail, history, migration, rememberBindings, snapshot } from './records.ts'
+import { render } from './routing.ts'
 import { check, NotificationError, routingSchema, saveSchema, simulationSchema } from './schema.ts'
 import { authenticate, decode, normalize, pluginInput, readBody, readJson } from './sources.ts'
+
+export type {
+  NotificationInput,
+  NotificationLevel,
+  NotificationResult,
+  NotificationService,
+} from './contracts.ts'
 
 declare module '@asabot/core' {
   interface Services {
     notifications: NotificationService
   }
 }
-const previewSchema = simulationSchema.extend({ config: routingSchema.optional() })
+const previewSchema = simulationSchema.extend({
+  config: routingSchema.optional(),
+  templateId: z.string().optional(),
+})
 const retrySchema = z.strictObject({ item: z.int().positive(), confirm: z.boolean() })
 const querySchema = z.object({
   q: z.string().max(160).default(''),
@@ -46,7 +57,7 @@ export function createNotifications(app: App) {
       titlePrefix: z.string().trim().max(50).default('').meta({ title: '原有标题前缀' }),
     }),
     async setup(ctx) {
-      ctx.migrate([migration])
+      ctx.migrate([migration, rememberBindings])
       const center = await createCenter(ctx, app)
       ctx.provideScoped('notifications', (consumer) => ({
         publish(input) {
@@ -79,6 +90,11 @@ export function createNotifications(app: App) {
             declared ?? config.sources.find((source) => source.credentials.includes(credential.id))
           if (bound && (!bound.enabled || (!id && bound.preset !== legacy)))
             throw new NotificationError('入站凭据无效', 401)
+          if (
+            !bound &&
+            ctx.db.prepare('SELECT 1 FROM notice_bound_credentials WHERE id=?').get(credential.id)
+          )
+            throw new NotificationError('该凭据需要绑定来源', 401)
           if (!bound && (!config.legacy || !center.legacyTargets().length))
             throw new NotificationError('尚未配置通知目标', 503)
           const source = bound ?? legacySource(legacy)
@@ -111,12 +127,33 @@ export function createNotifications(app: App) {
           c.json(snapshot(ctx.db, check(z.coerce.number().int().positive(), c.req.param('revision')))),
         )
         router.post('/preview', async (c) => {
-          const { config, ...sample } = check(previewSchema, await readJson(c.req.raw, maxConfig))
-          return c.json(await center.preview(sample, config ?? center.config))
+          const {
+            config = center.config,
+            templateId,
+            ...sample
+          } = check(previewSchema, await readJson(c.req.raw, maxConfig))
+          const template = config.templates.find((t) => t.id === templateId)
+          if (template) {
+            const { event } = center.sample(sample, config)
+            const examples = ['', ...Object.keys(template.variants)].map((platform) => ({
+              platform,
+              message: render(event, platform, template),
+            }))
+            return c.json({ event, trace: [], destinations: [], examples })
+          }
+          return c.json(await center.preview(sample, config))
         })
-        router.post('/test', async (c) =>
-          c.json(await center.test(check(simulationSchema, await readJson(c.req.raw)))),
-        )
+        router.post('/test', async (c) => {
+          const { revision, targets, ...sample } = check(
+            simulationSchema.extend({
+              revision: z.int().nonnegative(),
+              targets: z.array(z.string()).min(1).max(100),
+            }),
+            await readJson(c.req.raw, maxConfig),
+          )
+          if (center.view().revision !== revision) throw new NotificationError('路由已更新，请重新模拟', 409)
+          return c.json(await center.test(sample, targets))
+        })
         router.get('/records', (c) => {
           const { status, q, offset } = check(querySchema, c.req.query())
           return c.json(history(ctx.db, status, q, offset))

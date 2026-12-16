@@ -26,11 +26,19 @@ export async function readBody(request: Request, limit = maxBody) {
   }
 }
 export function decode(bytes: Buffer): unknown {
+  let value: unknown
   try {
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
   } catch {
     throw new NotificationError('请求需要 UTF-8 JSON')
   }
+  checkDepth(value, 0)
+  return value
+}
+function checkDepth(value: unknown, depth: number) {
+  if (!value || typeof value !== 'object') return
+  if (depth >= 64) throw new NotificationError('JSON 嵌套超过 64 层')
+  for (const child of Object.values(value)) checkDepth(child, depth + 1)
 }
 export function authenticate(
   credentials: PluginCredentials,
@@ -60,6 +68,7 @@ export function authenticate(
 }
 
 export function field(value: unknown, path: string): unknown {
+  if (path === '$') return value
   let cursor = value
   for (const key of path.split('.')) {
     if (!cursor || typeof cursor !== 'object' || !Object.hasOwn(cursor, key)) return undefined
@@ -74,7 +83,15 @@ function preset(format: Preset, body: Record<string, unknown>, eventType?: strin
   const { title, content, category, level, tags, key, message } = body
   switch (format) {
     case 'json':
-      return { title, content, category, level, tags, key, data: body.data ?? body }
+      return {
+        title,
+        content,
+        category,
+        level,
+        tags,
+        key,
+        data: body.data && typeof body.data === 'object' && !Array.isArray(body.data) ? body.data : body,
+      }
     case 'gotify': {
       const priority = typeof body.priority === 'number' ? body.priority : 0
       return {
@@ -148,14 +165,20 @@ export function normalize(
   credentialId?: string,
   eventType?: string,
 ): Incoming {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload))
-    throw new NotificationError('通知内容必须是 JSON 对象')
-  const body = payload as Record<string, unknown>
-  const mapped = preset(source.preset, body, eventType)
+  const object = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+  if (!object && source.preset !== 'json') throw new NotificationError('此接入格式需要 JSON 对象')
+  const body: Record<string, unknown> = object
+    ? (payload as Record<string, unknown>)
+    : { value: payload, ...(typeof payload === 'string' && { content: payload }) }
+  const mapped =
+    source.id === 'legacy'
+      ? { title: body.title, content: source.preset === 'gotify' ? body.message : body.content }
+      : preset(source.preset, body, eventType)
   for (const [key, path] of Object.entries(source.mapping)) {
-    const value = field(body, path)
-    if (value !== undefined)
-      mapped[key] = key === 'tags' && typeof value === 'string' ? value.split(',') : value
+    const value = field(payload, path)
+    if (value === undefined) continue
+    if (key === 'tags') mapped[key] = typeof value === 'string' ? value.split(',') : value
+    else mapped[key] = typeof value === 'string' ? value : JSON.stringify(value)
   }
   const { key, ...input } = check(notificationSchema, { data: body, ...mapped })
   return {
@@ -170,6 +193,7 @@ export function normalize(
   }
 }
 export function pluginInput(plugin: string, payload: unknown): Incoming {
+  checkDepth(payload, 0)
   const { key, ...input } = check(notificationSchema, payload)
   if (Buffer.byteLength(JSON.stringify(input)) > maxBody) throw new NotificationError('通知超过 64 KiB', 413)
   return {

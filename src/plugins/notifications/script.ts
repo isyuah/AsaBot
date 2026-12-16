@@ -1,5 +1,6 @@
 import { getQuickJS, shouldInterruptAfterDeadline } from 'quickjs-emscripten'
 import { z } from 'zod'
+import { redactText } from '../../core/utils/redact.ts'
 import type { NotificationEvent, Rule } from './contracts.ts'
 import { check, NotificationError } from './schema.ts'
 
@@ -26,9 +27,15 @@ function evaluate(engine: ScriptEngine, script: string, deadline: number) {
       shouldInterrupt: shouldInterruptAfterDeadline(deadline),
     })
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
+    const failure = z.object({ message: z.string(), name: z.string().optional() }).safeParse(error)
+    const message = failure.success
+      ? failure.data.message
+      : typeof error === 'string'
+        ? error
+        : '无法执行路由脚本'
+    const label = failure.data?.name === 'SyntaxError' ? '脚本语法错误' : '脚本错误'
     throw new NotificationError(
-      message.includes('interrupted') ? '脚本执行超时' : `脚本错误 · ${message.slice(0, 240)}`,
+      message === 'interrupted' ? '脚本执行超时' : `${label} · ${redactText(message).slice(0, 240)}`,
     )
   }
 }
@@ -45,7 +52,7 @@ export function validateScripts(engine: ScriptEngine | undefined, rules: Rule[])
   if (!engine) return
   for (const rule of rules)
     if (rule.action === 'script' && rule.script) {
-      const code = JSON.stringify(`return ${expression(rule.script)}`)
+      const code = JSON.stringify(`"use strict"; return ${expression(rule.script)}`)
       evaluate(engine, `new Function(${code}); void 0`, Date.now() + 50)
     }
 }

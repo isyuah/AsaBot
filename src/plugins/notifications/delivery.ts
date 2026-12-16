@@ -8,6 +8,23 @@ import type { DeliveryStatus, DeliveryView } from './contracts.ts'
 import { atomic, delivery, refresh } from './records.ts'
 import { NotificationError } from './schema.ts'
 
+export function deliveryIssue(app: App, owner: string, address: string) {
+  const target = parseTarget(address)
+  if (!target.selfId) return new DeliveryError(target, { code: 'NO_BOT_ONLINE' })
+  const identity = {
+    platform: target.platform,
+    selfId: target.selfId,
+    groupId: target.type === 'group' ? target.id : undefined,
+  }
+  if (!app.plugins.isEnabledFor(owner, identity))
+    return new DeliveryError(target, {
+      code: 'DELIVERY_BLOCKED',
+      message: '请在该机器人和群组上启用通知中心',
+    })
+  if (app.getBot(target.platform, target.selfId)?.status !== 'online')
+    return new DeliveryError(target, { code: 'NO_BOT_ONLINE' })
+}
+
 function compose(items: DeliveryView[]): Message {
   const message: Message = []
   for (const { message: item } of items) {
@@ -61,7 +78,7 @@ export function deliveryQueue(ctx: Context<unknown>, app: App) {
     const first = rows[0]
     if (!first) return
     const items = rows.map(delivery)
-    const target = parseTarget(String(first.target))
+    const target = String(first.target)
     db.prepare(
       "UPDATE notice_deliveries SET status='sending', attempts=attempts+1 WHERE batch=? AND status='pending'",
     ).run(batch)
@@ -70,19 +87,8 @@ export function deliveryQueue(ctx: Context<unknown>, app: App) {
     let error: string | null = null
     let retry = false
     try {
-      if (
-        !target.selfId ||
-        !app.plugins.isEnabledFor(owner, {
-          platform: target.platform,
-          selfId: target.selfId,
-          groupId: target.type === 'group' ? target.id : undefined,
-        })
-      ) {
-        throw new DeliveryError(target, {
-          code: 'DELIVERY_BLOCKED',
-          message: '请在该机器人和群组上启用通知中心',
-        })
-      }
+      const issue = deliveryIssue(app, owner, target)
+      if (issue) throw issue
       const result = await ctx.send(target, compose(items))
       receipt = result.messageId
     } catch (cause) {

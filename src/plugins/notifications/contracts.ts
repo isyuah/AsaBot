@@ -122,7 +122,7 @@ export interface RoutingSnapshot {
 }
 export interface RuleTrace {
   name: string
-  checks: boolean[][]
+  checks: (Condition & { position: string; matched: boolean })[]
   result: 'disabled' | 'miss' | 'ignore' | 'matched' | 'skipped' | 'error'
   reason?: string
 }
@@ -140,9 +140,11 @@ export interface Destination {
   message: RenderedMessage
   due: number
   suppressed?: string
+  warning?: string
 }
 export interface Preview {
   event: NotificationEvent
+  examples?: { platform: string; message: RenderedMessage }[]
   trace: RuleTrace[]
   destinations: Destination[]
   error?: string

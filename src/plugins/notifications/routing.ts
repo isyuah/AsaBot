@@ -99,7 +99,7 @@ function combine(mode: 'all' | 'any', values: boolean[]) {
 function interpolate(input: string, event: NotificationEvent) {
   let size = 0
   return input
-    .replace(/{{\s*([\w.-]+)\s*}}/g, (_, path: string) => {
+    .replace(/\{\{\s*([\p{L}\p{N}_.-]+)\s*\}\}/gu, (_, path: string) => {
       const item = field(event, path)
       const value = item == null ? '' : typeof item === 'object' ? JSON.stringify(item) : String(item)
       size += value.length
@@ -117,9 +117,11 @@ function link(input: string | undefined, event: NotificationEvent) {
     throw new NotificationError('链接和图片需要 HTTPS 地址')
   return url.href
 }
-function render(event: NotificationEvent, platform: string, template?: Template): RenderedMessage {
+export function render(event: NotificationEvent, platform: string, template?: Template): RenderedMessage {
+  const variant =
+    template && Object.hasOwn(template.variants, platform) ? template.variants[platform] : undefined
   const body = template
-    ? interpolate(template.variants[platform] ?? template.body, event)
+    ? interpolate(variant ?? template.body, event)
     : [event.title ? `【${event.title}】` : '', event.content].filter(Boolean).join('\n')
   if (!body || body.length > 20204) throw new NotificationError('请检查模板正文和变量')
   return {
@@ -148,6 +150,7 @@ export interface RoutingContext {
   timezone: string
   engine?: ScriptEngine
   readState: (id: string) => string
+  credentialName: (id: string) => string
 }
 export function route(event: NotificationEvent, config: RoutingConfig, context: RoutingContext) {
   const now = Date.parse(event.time)
@@ -163,14 +166,24 @@ export function route(event: NotificationEvent, config: RoutingConfig, context: 
       preview.trace.push({ name, checks: [], result: stopped ? 'skipped' : 'disabled' })
       continue
     }
-    const checks = rule.conditions.map((group) => group.items.map((item) => matches(item, event, local)))
-    if (
-      checks.length &&
-      !combine(
-        rule.mode,
-        rule.conditions.map((group, i) => combine(group.mode, checks[i] ?? [])),
-      )
-    ) {
+    const checks: Preview['trace'][number]['checks'] = []
+    const groups = rule.conditions.map((group, i) =>
+      combine(
+        group.mode,
+        group.items.map((item, j) => {
+          const matched = matches(item, event, local)
+          let value = item.value
+          if (item.field === 'source')
+            value = valuesOf(value)
+              .map((id) => config.sources.find((s) => s.id === id)?.name ?? id)
+              .join('、')
+          if (item.field === 'credentialId') value = valuesOf(value).map(context.credentialName).join('、')
+          checks.push({ ...item, value, position: `${i + 1}.${j + 1}`, matched })
+          return matched
+        }),
+      ),
+    )
+    if (groups.length && !combine(rule.mode, groups)) {
       preview.trace.push({ name, checks, result: 'miss' })
       continue
     }
