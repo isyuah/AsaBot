@@ -260,3 +260,9 @@ export { type Duration, parseDuration } from './core/utils/duration.ts'
 export { LruSet } from './core/utils/lru.ts'
 export type { HistoryChannel, HistoryMessage, HistoryQuery, HistoryService } from './plugins/history.ts'
 export { HttpError, type HttpInit, type HttpService } from './plugins/http.ts'
+export type {
+  NotificationInput,
+  NotificationLevel,
+  NotificationResult,
+  NotificationService,
+} from './plugins/notifications/contracts.ts'

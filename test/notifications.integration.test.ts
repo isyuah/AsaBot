@@ -1,0 +1,223 @@
+import { createHmac, randomUUID } from 'node:crypto'
+import { definePlugin, type NotificationService, plainText } from '@asabot/core'
+import { createTestApp } from '@asabot/core/testing'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type {
+  LogDetail,
+  Preview,
+  RoutingConfig,
+  Rule,
+  Source,
+} from '../src/plugins/notifications/contracts.ts'
+
+const plugin = 'webhook-inbox'
+const target = 'virtual:10000:group:alerts'
+const other = 'virtual:10000:private:ops'
+const base: Rule = {
+  name: '告警',
+  id: 'alerts',
+  enabled: true,
+  mode: 'all',
+  conditions: [],
+  action: 'send',
+  stop: true,
+  groups: [],
+  targets: [target],
+}
+const empty: RoutingConfig = { rules: [], sources: [], templates: [], groups: [], legacy: false }
+const disposers: (() => Promise<void>)[] = []
+afterEach(async () => {
+  for (const dispose of disposers.splice(0)) await dispose()
+})
+async function fixture(legacy = false) {
+  let api: NotificationService | undefined
+  const caller = definePlugin({
+    name: 'monitor',
+    inject: ['notifications'],
+    setup(ctx) {
+      api = ctx.inject('notifications')
+    },
+  })
+  const t = await createTestApp({
+    plugins: [caller],
+    config: {
+      plugins: {
+        [plugin]: {
+          enabled: true,
+          config: { targets: legacy ? ['virtual:group:room'] : [], titlePrefix: '签到' },
+        },
+      },
+    },
+  })
+  disposers.push(t.dispose)
+  function panel(path: string, body?: unknown, method = body ? 'POST' : 'GET') {
+    const routes = t.app.getPanelRoute(plugin)
+    if (!routes) throw new Error(t.app.plugins.get(plugin)?.error)
+    return routes.request(path, {
+      method,
+      body: body ? JSON.stringify(body) : undefined,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+  async function configure(config: RoutingConfig, revision = 0) {
+    const response = await panel('/config', { revision, config }, 'PUT')
+    expect(response.status, await response.text()).toBe(200)
+  }
+  function credential(label: string) {
+    const value = randomUUID()
+    return { ...t.app.storage.credentials.create(plugin, 'ingest', label, value), value }
+  }
+  async function post(path: string, body: unknown, headers: Record<string, string>) {
+    const route = t.app.getPluginRoute(plugin)
+    if (!route) throw new Error('missing route')
+    return route.request(path, { method: 'POST', body: JSON.stringify(body), headers })
+  }
+  function publish(content: string, key?: string) {
+    if (!api) throw new Error('missing service')
+    return api.publish({ content, key })
+  }
+  return { t, panel, configure, publish, post, credential, sends: t.mock.bot.sends }
+}
+
+describe('通知中心', () => {
+  it('keeps existing targets, title prefixes and both legacy entry points', async () => {
+    const { credential, post, sends } = await fixture(true)
+    const { value } = credential('legacy')
+    expect((await post('/notify', { content: 'ok' }, {})).status).toBe(401)
+    expect((await post('/notify', { content: 'ok' }, { Authorization: `Bearer ${value}` })).status).toBe(200)
+    expect((await post(`/gotify?token=${value}`, { title: '完成', message: 'ok' }, {})).status).toBe(200)
+    expect(sends.map((s) => plainText(s.message))).toEqual(['【签到】\nok', '【签到 完成】\nok'])
+  })
+  it('routes verified credentials and mapped fields, persists config and deduplicates identical destinations and requests', async () => {
+    const { t, credential, post, configure, panel, sends } = await fixture()
+    const a = credential('ali'),
+      b = credential('other'),
+      unbound = credential('outside')
+    const source: Source = {
+      name: '监控',
+      id: 'server',
+      preset: 'json',
+      credentials: [a.id, b.id],
+      enabled: true,
+      mapping: { content: 'alert.message', category: 'alert.name' },
+    }
+    const config: RoutingConfig = {
+      ...empty,
+      sources: [source],
+      groups: [{ id: 'ops', name: '运维', targets: [target, other] }],
+      templates: [
+        {
+          id: 'heading',
+          name: '标题',
+          body: '{{content}}',
+          variants: { virtual: '{{category}} · {{content}}' },
+          format: 'text',
+        },
+      ],
+      rules: [
+        {
+          ...base,
+          template: 'heading',
+          stop: false,
+          conditions: [
+            {
+              mode: 'all',
+              items: [
+                { field: 'credentialId', op: 'eq', value: a.id },
+                { field: 'category', op: 'eq', value: 'disk' },
+                { field: 'data', path: 'alert.usage', op: 'gte', value: '80' },
+              ],
+            },
+          ],
+        },
+        { ...base, name: '其他', id: 'more', targets: [], groups: ['ops'] },
+      ],
+    }
+    await configure(config)
+    expect((await panel('/config', { config, revision: 0 }, 'PUT')).status).toBe(409)
+    await t.app.plugins.reload(plugin)
+    const body = { alert: { message: 'full', name: 'disk', usage: 91 } }
+    const send = (value: string) =>
+      post('/in/server', body, { Authorization: `Bearer ${value}`, 'Idempotency-Key': 'event1' })
+    expect((await send(unbound.value)).status).toBe(401)
+    const [first, again] = await Promise.all([send(a.value), send(a.value)])
+    expect((await first.json()).id).toBe((await again.json()).id)
+    await vi.waitFor(() => expect(sends).toHaveLength(2))
+    expect(plainText(sends[0]?.message ?? [])).toBe('disk · full')
+    await send(b.value)
+    await vi.waitFor(() => expect(sends).toHaveLength(4))
+    expect(plainText(sends[2]?.message ?? [])).toBe('full')
+  })
+  it('checks signed GitHub events before routing, without delivering a ping', async () => {
+    const { post, credential, configure, sends } = await fixture()
+    const token = credential('repo')
+    await configure({
+      ...empty,
+      sources: [
+        { name: 'Repo', id: 'repo', preset: 'github', credentials: [token.id], enabled: true, mapping: {} },
+      ],
+      rules: [base],
+    })
+    const body = { repository: { full_name: 'my/repo' }, release: { name: 'beta', body: 'hello' } }
+    const sign = `sha256=${createHmac('sha256', token.value).update(JSON.stringify(body)).digest('hex')}`
+    const send = (type: string, signature: string) =>
+      post('/in/repo', body, { 'x-github-event': type, 'x-hub-signature-256': signature })
+    expect((await send('release', 'invalid')).status).toBe(401)
+    expect((await send('ping', sign)).status).toBe(200)
+    expect(sends).toHaveLength(0)
+    expect((await send('release', sign)).status).toBe(202)
+    await vi.waitFor(() => expect(sends).toHaveLength(1))
+  })
+  it('isolates scripts and preview state, binds plugin identity, and stops on script errors', async () => {
+    const { configure, publish, panel, sends } = await fixture()
+    const script =
+      'export default function route(event, state) { state.n=(state.n??0)+1; return {content:[event.source,typeof process,typeof fetch,state.n].join(" "),targets:["私聊"]} }'
+    const config: RoutingConfig = {
+      ...empty,
+      groups: [{ name: '私聊', id: 'dm', targets: [other] }],
+      rules: [{ ...base, action: 'script', script }],
+    }
+    await configure(config)
+    const preview: Preview = await (
+      await panel('/preview', { source: 'plugin:monitor', payload: { content: 'ok' } })
+    ).json()
+    expect(preview.destinations[0]?.message.body).toBe('plugin:monitor undefined undefined 1')
+    expect(sends).toHaveLength(0)
+    await publish('first')
+    await publish('second')
+    expect(sends.map((s) => plainText(s.message))).toEqual([
+      'plugin:monitor undefined undefined 1',
+      'plugin:monitor undefined undefined 2',
+    ])
+    expect(sends[0]?.target).toBe('ops')
+    await configure({ ...config, rules: [{ ...base, action: 'script', script: 'while (true) {}' }] }, 1)
+    expect((await publish('stuck')).status).toBe('failed')
+    expect(sends).toHaveLength(2)
+  })
+  it('records unmatched, ignored and suppressed messages and retries only failed deliveries', async () => {
+    const { configure, publish, panel, sends, t } = await fixture()
+    expect((await publish('unmatched')).status).toBe('unmatched')
+    await configure({ ...empty, rules: [{ ...base, action: 'ignore' }] })
+    expect((await publish('ignore')).status).toBe('ignored')
+    t.app.plugins.setGroupEnabled(plugin, target, false)
+    await configure({ ...empty, rules: [{ ...base, targets: [target, other], policy: { dedup: 60 } }] }, 1)
+    const result = await publish('hello')
+    expect(result).toMatchObject({ status: 'partial', delivered: 1, failed: 1 })
+    const log: LogDetail = await (await panel(`/records/${result.id}`)).json()
+    t.app.plugins.setGroupEnabled(plugin, target, true)
+    const retry = () => panel(`/records/${result.id}/retry`, { item: log.deliveries[0]?.id, confirm: false })
+    expect((await (await retry()).json()).status).toBe('sent')
+    expect((await retry()).status).toBe(409)
+    expect((await publish('hello')).status).toBe('suppressed')
+    expect(sends.map((s) => s.target)).toEqual(['ops', 'alerts'])
+  })
+  it('combines pending deliveries across reload into one message', async () => {
+    const { t, configure, publish, sends } = await fixture()
+    await configure({ ...empty, rules: [{ ...base, policy: { batch: 1 } }] })
+    expect((await publish('a')).pending).toBe(1)
+    await t.app.plugins.reload(plugin)
+    expect((await publish('b')).pending).toBe(1)
+    await vi.waitFor(() => expect(sends).toHaveLength(1), { timeout: 3500 })
+    expect(plainText(sends[0]?.message ?? [])).toBe('a\n\nb')
+  })
+})

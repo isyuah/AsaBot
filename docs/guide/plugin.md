@@ -256,6 +256,31 @@ ctx.db.prepare('INSERT OR REPLACE INTO p_scores_best (user_id, score) VALUES (?,
 
 KV 读取时惰性删除过期项。迁移按插件记录版本，只执行新增步骤；通过 `ctx.db.exec` 直接建的表，在清除插件数据时不会被自动删除。
 
+### 向通知中心提交通知
+
+在插件定义中声明 `inject: ['notifications']`，使用按调用方绑定的服务。框架从插件身份生成来源 `plugin:插件名`，管理员在「通知中心」中选择接收会话。插件只需提交业务数据。
+
+```ts
+import { definePlugin } from '@asabot/core'
+
+export default definePlugin({
+  name: 'checkin',
+  inject: ['notifications'],
+  setup(ctx) {
+    const notifications = ctx.inject('notifications')
+    ctx.command('checkin-test').action(async () => {
+      const result = await notifications.publish({
+        title: '签到失败', content: '需要重新登录', category: 'checkin', level: 'error',
+        tags: ['daily'], data: { service: '签到服务' },
+      })
+      return result.status
+    })
+  },
+})
+```
+
+`NotificationInput` 只要求非空 `content`。可用 `key` 给同一来源下的业务事件去重，记录保留期间同键返回原结果。返回值含 `id`、`status`、`delivered`、`failed`、`pending`。状态包括 `sent`、`partial`、`failed`、`pending`、`unmatched`、`ignored` 和 `suppressed`。需要可选依赖时声明 `inject: { optional: ['notifications'] }` 并调用 `ctx.injectOptional('notifications')`。
+
 ### 订阅业务事件
 
 在 `setup` 中注册订阅，框架在插件激活后投递事件。定义中的名称以发布插件名开头，以 `.v1` 等主版本结尾。事件定义适合放在独立模块，供多个插件引用。

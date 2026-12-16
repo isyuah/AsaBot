@@ -10,6 +10,7 @@ import { createHelpPlugin } from './plugins/help.ts'
 import history from './plugins/history.ts'
 import http from './plugins/http.ts'
 import longMessage from './plugins/long-message.ts'
+import { createNotifications } from './plugins/notifications/index.ts'
 import { createStatusPlugin } from './plugins/status.ts'
 import { HttpServer } from './server/index.ts'
 
@@ -34,6 +35,7 @@ export function createApp(config: Config, options: CreateAppOptions = {}): App {
   app.plugins.register(http)
   app.plugins.register(history)
   app.plugins.register(longMessage)
+  app.plugins.register(createNotifications(app), { replacesFileVersions: ['1.0.0', '1.1.0'] })
   for (const definition of adapters) app.connections.register(definition, 'builtin')
   for (const { definition, source } of options.adapters ?? []) app.connections.register(definition, source)
   app.connections.validate(config.connections)
