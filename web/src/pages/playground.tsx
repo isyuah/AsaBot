@@ -50,8 +50,16 @@ import { AnimatePresence, motion } from 'motion/react'
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { api } from '../lib/api.ts'
-import type { BotCapabilities, PlaygroundEventName, PlaygroundResult, PlaygroundUser } from '../lib/types.ts'
+import type {
+  BotCapabilities,
+  PlaygroundEventName,
+  PlaygroundInteractionRequest,
+  PlaygroundInteractionState,
+  PlaygroundResult,
+  PlaygroundUser,
+} from '../lib/types.ts'
 import { playgroundDraft, usePlaygroundDraft } from '../lib/ui-state.ts'
+import { PlaygroundInteraction } from './playground-interaction.tsx'
 
 type Role = 'member' | 'admin' | 'owner'
 
@@ -66,6 +74,7 @@ interface Entry {
   /** Pipeline traces and logs of the events this user message or simulated event triggered. */
   traces?: DispatchTrace[]
   logs?: LogRecord[]
+  interaction?: PlaygroundInteractionState
 }
 
 /** A plain-text platform: everything else is lowered by the core before "sending". */
@@ -137,16 +146,19 @@ export function PlaygroundPage() {
   /** Appends the bot's replies and recorded actions, and attaches traces/logs to the entry that caused them. */
   const applyResult = (sourceId: number, result: PlaygroundResult) => {
     const now = Date.now()
+    const interaction = result.interaction
     setEntries((list) => [
       ...list.map((entry) =>
-        entry.id === sourceId
-          ? {
-              ...entry,
-              ...(result.incoming ? { messageId: result.incoming.messageId } : {}),
-              traces: result.traces,
-              logs: result.logs,
-            }
-          : entry,
+        interaction && entry.interaction?.card.id === interaction.card.id
+          ? { ...entry, interaction }
+          : entry.id === sourceId
+            ? {
+                ...entry,
+                ...(result.incoming ? { messageId: result.incoming.messageId } : {}),
+                traces: result.traces,
+                logs: result.logs,
+              }
+            : entry,
       ),
       ...result.replies.map((reply) => ({
         id: nextId++,
@@ -156,13 +168,16 @@ export function PlaygroundPage() {
         text: reply.text,
         messageId: reply.messageId,
       })),
+      ...(interaction && !list.some((entry) => entry.interaction?.card.id === interaction.card.id)
+        ? [{ id: nextId++, from: 'bot' as const, time: now, interaction }]
+        : []),
       ...result.actions.map((action) => ({
         id: nextId++,
         from: 'system' as const,
         time: now,
         text: `机器人执行了 ${action.action}${Object.keys(action.params).length > 0 ? ` ${JSON.stringify(action.params)}` : ''}`,
       })),
-      ...(result.replies.length === 0 && result.actions.length === 0
+      ...(result.replies.length === 0 && result.actions.length === 0 && !result.interaction
         ? [{ id: nextId++, from: 'system' as const, time: now, text: '没有回复' }]
         : []),
     ])
@@ -176,6 +191,15 @@ export function PlaygroundPage() {
   const send = useMutation({
     mutationFn: ({ message }: { sourceId: number; message: Segment[] }) =>
       api.playground({ message, user: user(), group: mode === 'group' ? groupId : null, capabilities }),
+    meta: { silent: true },
+    onSuccess: (result, { sourceId }) => applyResult(sourceId, result),
+    onError: fail,
+  })
+  const interact = useMutation({
+    mutationFn: (request: PlaygroundInteractionRequest & { sourceId: number }) => {
+      const { sourceId, ...input } = request
+      return api.playgroundInteraction(input)
+    },
     meta: { silent: true },
     onSuccess: (result, { sourceId }) => applyResult(sourceId, result),
     onError: fail,
@@ -436,8 +460,23 @@ export function PlaygroundPage() {
                     entry={entry}
                     userId={userId}
                     nickname={nickname}
+                    activeGroup={mode === 'group' ? groupId : null}
+                    submitting={interact.isPending}
                     onQuote={entry.messageId ? () => setReplyTo(entry) : undefined}
                     renderReply={(id) => <QuotePreview entry={byMessageId(id)} />}
+                    onInteraction={(action, data) => {
+                      const interaction = entry.interaction
+                      if (!interaction || interact.isPending) return
+                      interact.mutate({
+                        sourceId: entry.id,
+                        interactionId: interaction.card.id,
+                        version: interaction.card.version,
+                        action,
+                        ...(data === undefined ? {} : { data }),
+                        user: user(),
+                        group: mode === 'group' ? groupId : null,
+                      })
+                    }}
                   />
                 ))}
               </AnimatePresence>
@@ -692,12 +731,18 @@ function Bubble({
   nickname,
   onQuote,
   renderReply,
+  onInteraction,
+  activeGroup,
+  submitting,
 }: {
   entry: Entry
   userId: string
   nickname: string
   onQuote?: () => void
   renderReply: (id: string) => ReactNode
+  onInteraction: (action: string, data?: unknown) => void
+  activeGroup: string | null
+  submitting: boolean
 }) {
   const [traceOpen, setTraceOpen] = useState(false)
   const traces = entry.traces ?? []
@@ -766,16 +811,28 @@ function Bubble({
     >
       {mine ? <Avatar id={userId} name={nickname} size={28} /> : <Logo className="size-7 shrink-0" />}
       <div className={cn('flex max-w-[72%] flex-col gap-1', mine ? 'items-end' : 'items-start')}>
-        <div
-          className={cn(
-            'rounded-2xl px-3.5 py-2 text-[13.5px] leading-relaxed break-words whitespace-pre-wrap',
-            mine
-              ? 'rounded-tr-md bg-accent text-accent-fg'
-              : 'rounded-tl-md border border-border bg-surface-2 text-fg',
-          )}
-        >
-          {entry.message ? <Segments message={entry.message} renderReply={renderReply} /> : entry.text}
-        </div>
+        {!entry.interaction && (
+          <div
+            className={cn(
+              'rounded-2xl px-3.5 py-2 text-[13.5px] leading-relaxed break-words whitespace-pre-wrap',
+              mine
+                ? 'rounded-tr-md bg-accent text-accent-fg'
+                : 'rounded-tl-md border border-border bg-surface-2 text-fg',
+            )}
+          >
+            {entry.message ? <Segments message={entry.message} renderReply={renderReply} /> : entry.text}
+          </div>
+        )}
+        {entry.interaction && (
+          <PlaygroundInteraction
+            key={`${entry.interaction.card.id}:${entry.interaction.card.version}:${userId}`}
+            interaction={entry.interaction}
+            activeGroup={activeGroup}
+            userId={userId}
+            submitting={submitting}
+            onAction={onInteraction}
+          />
+        )}
         <div className={cn('flex items-center gap-1.5 px-1', mine && 'flex-row-reverse')}>
           <span className="text-[11px] text-fg-3 tabular">{formatClock(entry.time, false)}</span>
           {onQuote && (

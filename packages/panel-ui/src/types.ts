@@ -1,8 +1,25 @@
 /** 动态下拉的选项来源；组件库由调用方提供实际选项。 */
-export interface SchemaOptionSource {
-  source: 'plugins'
-  consumes?: string
+export type SchemaOptionSource =
+  | { source: 'plugins'; consumes?: string }
+  | { source: 'targets'; platform?: string }
+
+/** 动态选项；target 来源会额外提供完整目标、分组和搜索关键词。 */
+export interface SchemaOption {
+  value: string
+  label: string
+  disabled?: boolean
+  description?: string
+  group?: string
+  keywords?: string
 }
+
+/** 动态选项的加载状态；组件库由调用方提供数据。 */
+export type SchemaOptions =
+  | { state: 'loading' }
+  | { state: 'error'; retry: () => void }
+  | { state: 'ready'; options: readonly SchemaOption[]; emptyLabel?: string }
+
+export type SchemaOptionsResolver = (source: SchemaOptionSource) => SchemaOptions
 
 export interface JsonSchema {
   'x-asabot-options'?: SchemaOptionSource

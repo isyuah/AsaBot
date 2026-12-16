@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { DeliveryFailure } from '../delivery.ts'
+import type { BusinessEvent, BusinessEventReport } from '../plugin/business-event.ts'
+import type { Target } from '../target.ts'
 
 /** 一次事件分发中单个阶段的处理结果及耗时。 */
 export interface TraceStep {
@@ -24,6 +26,8 @@ export interface DispatchTrace {
   duration: number
   steps: TraceStep[]
   sent: string[]
+  businessEvents?: (BusinessEventReport & { sourcePlugin: string })[]
+  progress?: { mode: string; frames: number; merged: number; firstFrameMs?: number; outcome: string }[]
 }
 
 export interface DispatchContext {
@@ -32,6 +36,9 @@ export interface DispatchContext {
   active: { value: boolean }
   plugin?: string
   parent?: DispatchContext
+  signal?: AbortSignal
+  target?: Target
+  actor?: BusinessEvent['actor']
 }
 
 export const dispatchContext = new AsyncLocalStorage<DispatchContext | undefined>()

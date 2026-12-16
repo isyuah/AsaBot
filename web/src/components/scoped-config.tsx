@@ -3,7 +3,7 @@ import { useMutation } from '@tanstack/react-query'
 import { RotateCcw } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '../lib/api.ts'
-import { usePluginConfigOptions } from '../lib/plugin-config-options.ts'
+import { useSchemaOptions } from '../lib/plugin-config-options.ts'
 import type { PluginView } from '../lib/types.ts'
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -48,7 +48,7 @@ export function ScopedConfig({
   save: (config: Record<string, unknown> | null) => Promise<unknown>
   onSaved: () => void
 }) {
-  const resolveOptions = usePluginConfigOptions('继承上级配置')
+  const resolveOptions = useSchemaOptions('继承上级配置')
   const save = useMutation({
     mutationFn: persist,
     onSuccess: (_, value) => {

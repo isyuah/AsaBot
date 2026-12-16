@@ -243,7 +243,7 @@ export class SettingsService {
     return this.app.connections.list().map((state) => {
       const config = records.find((record) => record.id === state.id)
       const definition = this.app.connections.definition(state.adapter)
-      if (definition.setup) return { ...state, config: {} }
+      if (definition.setup && !definition.setup.optional) return { ...state, config: {} }
       const schema = this.app.connections
         .catalog()
         .find((adapter) => adapter.id === state.adapter)?.configSchema
@@ -258,14 +258,15 @@ export class SettingsService {
       const old = records.find((record) => record.id === input.id)
       const setup = this.app.connections.definition(input.adapter).setup
       const oldSetup = old && this.app.connections.definition(old.adapter).setup
-      if ((setup || oldSetup) && (old?.adapter !== input.adapter || !isDeepStrictEqual(input.config, {})))
+      const qrOnly = (setup && !setup.optional) || (oldSetup && !oldSetup.optional)
+      if (qrOnly && (old?.adapter !== input.adapter || !isDeepStrictEqual(input.config, {})))
         throw new ConnectionSetupError(409, '此连接的授权只能通过扫码设置')
       const schema = this.app.connections
         .catalog()
         .find((adapter) => adapter.id === input.adapter)?.configSchema
       const nextRecord = {
         ...input,
-        config: setup
+        config: qrOnly
           ? old?.config
           : merge(old?.adapter === input.adapter ? old.config : undefined, input.config, [], schema),
       }
@@ -319,7 +320,10 @@ export class SettingsService {
         adapter,
         name: existing?.name ?? options.name ?? definition.name,
         enabled: existing?.enabled ?? options.enabled ?? true,
-        config: account.config,
+        config:
+          definition.setup?.optional && existing
+            ? merge(records.find((record) => record.id === id)?.config, account.config)
+            : account.config,
       })
       const next = {
         ...previous,
@@ -328,6 +332,11 @@ export class SettingsService {
           : [...records, connection],
       }
       const { config } = validate(next, this.app)
+      const authorized = definition.configSchema.parse(
+        config.connections.find((record) => record.id === id)?.config,
+      )
+      if (definition.accountId?.(authorized) !== account.selfId)
+        throw new ConnectionSetupError(409, '连接账号与扫码结果不一致，请重新扫码')
       if (signal.aborted) throw new ConnectionSetupError(409, '扫码已结束，请重新扫码')
       await this.persist(previous, next)
       if (account.adminUserId && account.selfId !== previousAccount?.selfId) {
@@ -341,13 +350,7 @@ export class SettingsService {
       }
       this.app.config.connections = config.connections
       await this.app.connections.apply(config.connections)
-      if (
-        existing?.enabled &&
-        isDeepStrictEqual(
-          definition.configSchema.parse(existing.config),
-          definition.configSchema.parse(account.config),
-        )
-      )
+      if (existing?.enabled && isDeepStrictEqual(previousAccount?.config, authorized))
         await this.app.connections.reconnect(id)
     })
   }

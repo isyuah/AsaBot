@@ -1,15 +1,20 @@
 import type { Bot, ForwardNode, MessageThread, SendResult } from '../bot.ts'
 import type { DispatchTrace } from '../dispatch/trace.ts'
+import type { InteractionRuntime, SessionUi } from '../interaction/types.ts'
 import type { Message, Sendable } from '../message/index.ts'
+import type { MediaSession } from '../message/media.ts'
 import type { Target } from '../target.ts'
+import type { ProgressHandle, ProgressOptions } from './progress.ts'
 
 /** 对话等待的超时、范围、过滤、校验和重试设置。 */
 export interface PromptOptions {
   timeout?: string | number
+  signal?: AbortSignal
   scope?: 'user' | 'channel'
   filter?: (session: Session) => boolean
   validate?: (reply: Session) => true | string | Promise<true | string>
   retries?: number
+  onEnd?: (reason: 'expired' | 'replaced') => void
 }
 
 /** 确认和选择对话的超时、范围与重试设置。 */
@@ -17,6 +22,7 @@ export type DialogueOptions = Pick<PromptOptions, 'timeout' | 'scope' | 'retries
 
 /** 供 Session 使用的对话等待服务。 */
 export interface SessionServices {
+  readonly interactions: InteractionRuntime
   prompt(
     session: Session,
     text?: Sendable,
@@ -65,6 +71,11 @@ export interface Session extends BaseEvent {
   readonly target: Target
   /** 原始的中立消息段列表。 */
   readonly message: Message
+  /** 按需枚举或读取当前消息及其引用消息中的附件。 */
+  readonly media: MediaSession
+  readonly ui: SessionUi
+  progress(initial?: string, options?: ProgressOptions): Promise<ProgressHandle>
+  stream(deltas: AsyncIterable<string>, options?: ProgressOptions): Promise<SendResult>
   /** 消息中所有纯文本段拼接的结果。 */
   readonly text: string
   /** 发送者的 ID、昵称及可用的群名片和角色。 */

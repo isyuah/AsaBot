@@ -84,9 +84,9 @@ export const contentText = z
 
 type OutgoingPart = { body: SendMsgBody; message: Message } | { media: MediaSegment }
 
-function textToMarkdown(text: string): string {
+export function textToMarkdown(text: string): string {
   return text
-    .replace(/[\\`*_{}[\]()#+\-.!|>~<]/g, '\\$&')
+    .replace(/[\\`*_{}[\]()#+\-.!|>~<$]/g, '\\$&')
     .replace(/\r\n?/g, '\n')
     .replace(/(?<!\n)\n(?!\n)/g, '  \n')
 }

@@ -143,6 +143,8 @@ try {
 
 ## 测试
 
+周期任务测试可用 `createTestApp` 注册处理器，再通过 `getPlan` 和 `app.tasks.query({ planId })` 检查持久记录。跨重启场景使用同一个临时数据目录重新创建 App。完整的引用海报、报名交互、事件发布与提醒恢复示例见 [报名集成测试](../../test/signup-flow.integration.test.ts)。
+
 用 vitest 加虚拟适配器，不连接网络：
 
 ```ts
@@ -164,6 +166,8 @@ it('回复示例命令', async () => {
 
 `say` 默认模拟群 `10`、用户 `20`，可传 `{ group, user, role, superuser }`，`{ group: null }` 模拟私聊。`createTestApp` 也可以传 `pluginDirs` 和 `config` 覆盖。
 
+测试卡片时为 `createTestApp` 指定 `capabilities: { actions: ['sendPrivate', 'sendGroup', 'interaction.cards'] }`。从 `t.mock.bot.actions` 的 `interaction.present` 记录取得 `params.interactionId`，用 `t.mock.click(id, 'select', optionId, { user, version, eventId })` 或 `t.mock.submit(id, fields)` 模拟操作。去掉卡片能力后用 `say` 逐条发送文字答案。
+
 值得测的：
 
 - 命令输出、参数校验、权限和冷却。
@@ -179,6 +183,10 @@ it('回复示例命令', async () => {
 ```ts
 import { MockOneBot } from '@asabot/core/onebot11/testing'
 ```
+
+## 跨包事件契约
+
+将业务事件定义及其声明文件从无副作用的 `./events` 子路径导出。订阅包可以先于发布包加载，框架按完整名称匹配独立安装的定义。两端各用本地 schema 校验原始 JSON，避免转换、默认值和字段裁剪。破坏性字段变更使用新的主版本名称。用 `createTestApp` 交换插件注册顺序，检查订阅结果、目标和卸载后注销行为。
 
 ## 发布
 

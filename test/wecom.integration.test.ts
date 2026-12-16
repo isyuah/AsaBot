@@ -165,6 +165,153 @@ function event(reqId: string, data: Record<string, unknown>, group = false) {
 }
 
 describe('WeCom built-in adapter', () => {
+  it('routes an interactive card click through the originating WeCom session', async () => {
+    let selected: unknown
+    const plugin = definePlugin({
+      name: 'wecom-ui-test',
+      defaultOnNewBots: true,
+      setup(ctx) {
+        ctx.on('message', async (session) => {
+          if (session.text !== '选择') return
+          selected = await session.ui.select({
+            title: '选择时段',
+            options: [
+              { id: 'am', label: '上午', value: 9 },
+              { id: 'pm', label: '下午', value: 14 },
+            ],
+          })
+        })
+      },
+    })
+    const t = await fixture({ plugin })
+    t.app.plugins.setBotEnabled('wecom-ui-test', { platform: 'wecom', selfId: 'bot-primary' }, true)
+    const transport = t.pickTransport()
+    transport.events.ready()
+    try {
+      transport.events.message(message('bot-primary', 'ui-start', text('选择')))
+      await vi.waitFor(() => expect(transport.send).toHaveBeenCalledTimes(1))
+      const body = transport.send.mock.calls[0]?.[1]
+      if (body?.msgtype !== 'template_card') throw new Error('Missing WeCom interaction card')
+      const card = body.template_card
+      const taskId = card.task_id
+      const key = card.button_list?.[0]?.key
+      if (!taskId || !key) throw new Error('WeCom interaction card is missing its callback data')
+      await transport.events.event(
+        event('ui-submit', {
+          eventtype: 'template_card_event',
+          template_card_event: {
+            card_type: 'button_interaction',
+            event_key: key,
+            task_id: taskId,
+          },
+        }),
+      )
+      await t.app.whenIdle()
+      expect(selected).toMatchObject({
+        status: 'submitted',
+        value: 9,
+        actor: { platform: 'wecom', selfId: 'bot-primary', userId },
+      })
+      expect(transport.reply.mock.calls.at(-1)?.[1]).toMatchObject({ response_type: 'update_template_card' })
+    } finally {
+      await t.app.stop()
+    }
+  })
+
+  it('submits a supported WeCom native select field from its template-card event', async () => {
+    let submitted: unknown
+    const plugin = definePlugin({
+      name: 'wecom-form-ui-test',
+      defaultOnNewBots: true,
+      setup(ctx) {
+        ctx.on('message', async (session) => {
+          if (session.text !== 'form') return
+          submitted = await session.ui.form({
+            title: '报名',
+            fields: {
+              slot: {
+                type: 'select',
+                label: '时段',
+                required: true,
+                options: [
+                  { id: 'am', label: '上午', value: 9 },
+                  { id: 'pm', label: '下午', value: 14 },
+                ],
+              },
+            },
+          })
+        })
+      },
+    })
+    const t = await fixture({ plugin })
+    t.app.plugins.setBotEnabled('wecom-form-ui-test', { platform: 'wecom', selfId: 'bot-primary' }, true)
+    const transport = t.pickTransport()
+    transport.events.ready()
+    try {
+      transport.events.message(message('bot-primary', 'ui-form-start', text('form')))
+      await vi.waitFor(() => expect(transport.send).toHaveBeenCalledTimes(1))
+      const outgoing = transport.send.mock.calls[0]?.[1]
+      if (outgoing?.msgtype !== 'template_card') throw new Error('Missing WeCom form card')
+      const taskId = outgoing.template_card.task_id
+      const submitKey = outgoing.template_card.submit_button?.key
+      if (!taskId || !submitKey) throw new Error('WeCom form card is missing its submit action')
+      await transport.events.event(
+        event('ui-form-submit', {
+          eventtype: 'template_card_event',
+          template_card_event: {
+            card_type: 'multiple_interaction',
+            event_key: submitKey,
+            task_id: taskId,
+            selected_items: {
+              selected_item: [{ question_key: 'slot', option_ids: { option_id: ['pm'] } }],
+            },
+          },
+        }),
+      )
+      await t.app.whenIdle()
+      expect(submitted).toMatchObject({
+        status: 'submitted',
+        value: { slot: 14 },
+        actor: { userId },
+      })
+      expect(transport.reply.mock.calls.at(-1)?.[1]).toMatchObject({ response_type: 'update_template_card' })
+    } finally {
+      await t.app.stop()
+    }
+  })
+
+  it('uses the incoming callback stream for progress and its final frame', async () => {
+    const plugin = definePlugin({
+      name: 'wecom-progress-test',
+      defaultOnNewBots: true,
+      setup(ctx) {
+        ctx.on('message', async (session) => {
+          const reply = await session.progress('正在读取', { minInterval: 0 })
+          await reply.update('正在整理')
+          await reply.finish('处理完成')
+        })
+      },
+    })
+    const t = await fixture({ plugin })
+    t.app.plugins.setBotEnabled('wecom-progress-test', { platform: 'wecom', selfId: 'bot-primary' }, true)
+    const transport = t.pickTransport()
+    try {
+      transport.events.ready()
+      transport.events.message(message('bot-primary', 'progress-message', text('解析海报')))
+      await t.app.whenIdle()
+      const bodies = transport.reply.mock.calls.map(([, body]) => body)
+      const frames = bodies.filter((body) => 'msgtype' in body && body.msgtype === 'stream')
+      expect(frames).toHaveLength(3)
+      expect(frames.map((body) => ('stream' in body ? body.stream : undefined))).toMatchObject([
+        { content: '正在读取', finish: false },
+        { content: '正在整理', finish: false },
+        { content: '处理完成', finish: true },
+      ])
+    } finally {
+      await t.app.stop()
+    }
+  })
+
   it('masks secrets and rejects a duplicate BotID before saving connections', async () => {
     const configPath = join(await directory(), 'config.yaml')
     const password = randomUUID()
@@ -696,6 +843,7 @@ describe('official WeCom SDK transport', () => {
     const markdown = '**answer**\n\n- first\n- second'
     await session.reply(seg.markdown(markdown))
     await session.reply(seg.text('first\r\n*second*\r\n\r\nthird\nfourth'))
+    await session.reply(seg.text('余额: $1629.97  |  累计消耗: $695.03'))
     await session.reply('push\nnext line', { quote: false })
     expect(frames.slice(1)).toEqual(
       expect.arrayContaining([
@@ -708,6 +856,14 @@ describe('official WeCom SDK transport', () => {
           cmd: WsCmd.RESPONSE,
           headers: { req_id: 'wire-reply' },
           body: { msgtype: 'markdown', markdown: { content: 'first  \n\\*second\\*\n\nthird  \nfourth' } },
+        }),
+        expect.objectContaining({
+          cmd: WsCmd.RESPONSE,
+          headers: { req_id: 'wire-reply' },
+          body: {
+            msgtype: 'markdown',
+            markdown: { content: '余额: \\$1629\\.97  \\|  累计消耗: \\$695\\.03' },
+          },
         }),
         expect.objectContaining({
           cmd: WsCmd.SEND_MSG,

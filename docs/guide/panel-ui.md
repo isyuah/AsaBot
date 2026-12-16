@@ -227,6 +227,7 @@ export function App() {
 
 ## 表单与可访问性
 
+- `SchemaForm` 会显示配置中缺省字段的默认值，保存其他字段时保留缺省状态。枚举数组通过菜单添加选项，已选项可以单独移除。
 - 配置 schema 的字符串字段可以用 `x-asabot-options: { source: 'plugins', consumes?: string }` 让面板渲染插件选择框；写法见 [plugin.md](plugin.md#配置)，插件端不用自己写选择组件。
 - 用 `Field` 包标签、提示和错误，`htmlFor` 关联控件 `id`。
 - `Select` 的 `undefined` 显示占位文本，`''` 是真实选项（例如「全部」）。

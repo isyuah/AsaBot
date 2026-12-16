@@ -19,7 +19,7 @@ import { ApiError } from './errors.ts'
 import { incomingMessage } from './message.ts'
 import type { OneBotMessage } from './types.ts'
 
-type Request = (action: string, params?: Record<string, unknown>) => Promise<unknown>
+type Request = (action: string, params?: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>
 /** 向 OneBot 实现发送 action 和参数的异步函数。 */
 export type OneBotOutgoingRequest = (action: string, params: Record<string, unknown>) => Promise<unknown>
 
@@ -203,8 +203,11 @@ export class OneBotApiImpl implements OneBotApi {
     await this.request('delete_msg', { message_id: idNumber(messageId) })
   }
 
-  async getMsg(messageId: string): Promise<OneBotMessageInfo> {
-    const data = responseObject(await this.request('get_msg', { message_id: idNumber(messageId) }), 'message')
+  async getMsg(messageId: string, signal?: AbortSignal): Promise<OneBotMessageInfo> {
+    const data = responseObject(
+      await this.request('get_msg', { message_id: idNumber(messageId) }, signal),
+      'message',
+    )
     if (typeof data.time !== 'number' || !Number.isFinite(data.time)) {
       throw new Error('Invalid OneBot message time')
     }

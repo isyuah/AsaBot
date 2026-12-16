@@ -34,9 +34,11 @@ import type {
   SessionServices,
 } from './event/index.ts'
 import type { ActorIdentity } from './identity.ts'
+import type { InteractionDispatchResult, InteractionInput } from './interaction/types.ts'
 import { logger as defaultLogger } from './logger.ts'
 import type { Sendable } from './message/index.ts'
 import { lowerMessage } from './message/lower.ts'
+import { BusinessEventBus } from './plugin/business-events.ts'
 import { pluginExecution } from './plugin/execution.ts'
 import { PluginManager } from './plugin/manager.ts'
 import type { PackageOptions } from './plugin/packages.ts'
@@ -96,6 +98,7 @@ export class App implements AdapterHost {
   readonly outgoing: OutgoingHooks
   readonly apiInterceptors = new ApiInterceptors()
   readonly tasks: TaskService
+  readonly businessEvents: BusinessEventBus
   readonly sessionServices: SessionServices
   readonly events: CoreEvents
   readonly connections: Connections
@@ -155,8 +158,30 @@ export class App implements AdapterHost {
         selfId: input.bot.selfId,
         ...(input.target.type === 'group' ? { groupId: input.target.id } : {}),
       })
-    this.tasks = new TaskService(this.storage, config, logger)
+    this.businessEvents = new BusinessEventBus(this, this.shutdown.signal)
+    this.tasks = new TaskService(
+      this.storage,
+      config,
+      logger,
+      (plugin, target) =>
+        !target ||
+        this.plugins.isEnabledFor(plugin, {
+          platform: target.platform,
+          selfId: target.selfId,
+          ...(target.type === 'group' ? { groupId: target.id } : {}),
+        }),
+      (work) => this.businessEvents.runDetached(work),
+    )
     this.plugins = new PluginManager(this, options.configPath, options.packages)
+    this.dispatcher.interactions.setPluginSignalResolver((owner) => this.plugins.lifecycleSignal(owner))
+    this.dispatcher.interactions.setEnabledFilter((owner, target) => {
+      if (!target.selfId) return false
+      return this.plugins.isEnabledFor(owner, {
+        platform: target.platform,
+        selfId: target.selfId,
+        ...(target.type === 'group' ? { groupId: target.id } : {}),
+      })
+    })
     this.dispatcher.accessFilter = (event) => this.storage.allows(event)
     this.dispatcher.isEnabledFor = (owner, event) => this.plugins.isEnabledFor(owner, event)
     this.dispatcher.isCommandEnabledFor = (path, groupKey) =>
@@ -313,11 +338,11 @@ export class App implements AdapterHost {
     }
   }
 
-  emit(event: AnyEvent): void {
-    if (this.state === 'stopped') return
+  emit(event: AnyEvent): Promise<void> {
+    if (this.state === 'stopped') return Promise.resolve()
     if (event.name === 'bot.online' && this.getBot(event.platform, event.selfId) === event.bot)
       this.botAccounts.record(event.bot, this.getBotInfo(event.bot), event.time)
-    void this.dispatcher.dispatch(event).catch((error: unknown) => {
+    return this.dispatcher.dispatch(event).catch((error: unknown) => {
       this.logger.error({ err: error, event: event.name, eventId: event.id }, 'Event dispatch failed')
     })
   }
@@ -332,11 +357,28 @@ export class App implements AdapterHost {
     return this.dispatcher.whenIdle()
   }
 
+  canProgressOutgoing(input: OutgoingMessage): boolean {
+    return this.outgoing.canProgress(input)
+  }
+
+  interaction(input: InteractionInput): InteractionDispatchResult {
+    if (
+      !this.storage.allows({
+        ...input.actor,
+        groupId: input.target.type === 'group' ? input.target.id : undefined,
+      })
+    )
+      return 'stale'
+    return this.dispatcher.interactions.handle(input)
+  }
+
   async prepareOutgoing(input: OutgoingMessage): Promise<PreparedOutgoing> {
+    input.signal?.throwIfAborted()
     const prepared = await this.outgoing.prepare(input)
-    return Array.isArray(prepared)
-      ? lowerMessage(input.bot, prepared, this.logger)
-      : { sent: await this.outgoing.deliver(prepared) }
+    input.signal?.throwIfAborted()
+    if (Array.isArray(prepared)) return lowerMessage(input.bot, prepared, this.logger)
+    input.signal?.throwIfAborted()
+    return { sent: await this.outgoing.deliver(prepared) }
   }
 
   invokeApi(call: ApiCall, execute: (args: unknown[]) => Promise<unknown>): Promise<unknown> {
@@ -399,7 +441,7 @@ export class App implements AdapterHost {
     this.storage.open()
     this.policies.load()
     try {
-      this.tasks.start()
+      this.tasks.recover()
       await this.plugins.start()
       this.policies.captureExistingDefaults(this.plugins.list().map(({ name }) => name))
     } catch (error) {
@@ -420,6 +462,7 @@ export class App implements AdapterHost {
     try {
       await this.startServerIfNeeded()
       await this.plugins.watch()
+      this.tasks.start()
     } catch (error) {
       await this.stop()
       throw error

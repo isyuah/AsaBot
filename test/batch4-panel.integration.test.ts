@@ -401,6 +401,13 @@ describe('batch 4 panel server', () => {
       definePlugin({
         name: 'playground-test',
         setup(ctx) {
+          ctx.command('select-test').action(async ({ session }) => {
+            const result = await session.ui.select({
+              title: '场次',
+              options: [{ id: 'pm', label: '下午', value: { businessOnly: 42 } }],
+            })
+            if (result.status === 'submitted') return `已选 ${result.value.businessOnly}`
+          })
           ctx.command('play').action(({ session }) => {
             getMessage = (id) => session.bot.getMessage(id)
             ctx.logger.info('playground command')
@@ -449,6 +456,23 @@ describe('batch 4 panel server', () => {
       if (port === undefined) throw new Error('Missing server')
       const { request } = await client(port)
       const run = async (body: unknown) => (await request('/playground', 'POST', body)).json()
+      const cardResult = await run({ text: '/select-test', user: { id: '20' }, group: null })
+      expect(JSON.stringify(cardResult)).not.toContain('businessOnly')
+      const { id, version } = cardResult.interaction.card
+      const choose = (user: string) =>
+        request('/playground/interaction', 'POST', {
+          interactionId: id,
+          version,
+          user: { id: user },
+          group: null,
+          action: 'select',
+          data: 'pm',
+        })
+      expect((await choose('21')).ok).toBe(false)
+      expect(await (await choose('20')).json()).toMatchObject({
+        interaction: { card: { closed: true } },
+        replies: [{ text: '已选 42' }],
+      })
       const first = await run({
         text: '/play',
         user: { id: '20' },

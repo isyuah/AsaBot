@@ -2,16 +2,26 @@ import { randomUUID } from 'node:crypto'
 import { type ReplyFeedback, type StreamReplyBody, type WelcomeReplyBody, WsCmd } from '@wecom/aibot-node-sdk'
 import { z } from 'zod'
 import type { AdapterHost } from '../../core/adapter.ts'
-import type { Bot, BotCapabilities, MessageTarget, SendResult } from '../../core/bot.ts'
+import {
+  type Bot,
+  type BotCapabilities,
+  type MessageTarget,
+  type SendResult,
+  sendTo,
+} from '../../core/bot.ts'
 import { DeliveryAttempt, DeliveryError } from '../../core/delivery.ts'
 import { dispatchContext } from '../../core/dispatch/trace.ts'
 import { NotConnectedError, UnsupportedError } from '../../core/errors.ts'
 import type { Session } from '../../core/event/index.ts'
-import { type Message, normalizeSendable, type Sendable, seg } from '../../core/message/index.ts'
+import type { ProgressProvider } from '../../core/event/progress.ts'
+import type { InteractionProvider } from '../../core/interaction/types.ts'
+import { MediaError, type Message, normalizeSendable, type Sendable, seg } from '../../core/message/index.ts'
+import type { MediaReadOptions, MediaReadSource } from '../../core/message/media.ts'
 import { cardForSend, cardSchema, feedbackIdSchema, type WecomTemplateCard, wecom } from './cards.ts'
 import { platform, type WecomConfig } from './config.ts'
+import { canPresentWecomInteraction, wecomInteractionCard } from './interactions.ts'
 import { WecomMedia } from './media.ts'
-import { contentText, outgoing } from './message.ts'
+import { contentText, outgoing, textToMarkdown } from './message.ts'
 import { classifyWecomSend, type ReplyBody, type WecomTransport } from './transport.ts'
 
 export const wecomCapabilities: BotCapabilities = {
@@ -23,6 +33,9 @@ export const wecomCapabilities: BotCapabilities = {
     'getSelf',
     'wecom.reply',
     'wecom.downloadMedia',
+    'media.read',
+    'progress.stream',
+    'interaction.cards',
     'wecom.stream.update',
     'wecom.stream.finish',
     'wecom.replyWelcome',
@@ -81,11 +94,35 @@ export class WecomBotImpl implements WecomBot {
     return this.#media
   }
 
+  async readIncomingMedia(
+    source: MediaReadSource,
+    options: Required<Pick<MediaReadOptions, 'format' | 'maxBytes' | 'signal'>>,
+  ): Promise<Buffer> {
+    if (options.format !== 'original') throw new MediaError('UNSUPPORTED')
+    const handle = source.segment.data.file
+    const result = await this.#host.invokeApi(
+      { bot: this, method: 'wecom.downloadMedia', args: [handle] },
+      async ([value]) => {
+        return this.#media.readIncomingMedia(source, options, z.string().min(1).parse(value))
+      },
+    )
+    if (!Buffer.isBuffer(result)) throw new TypeError('媒体下载必须返回 Buffer')
+    return result
+  }
+
   readonly wecom = {
     downloadMedia: async (handle: string): Promise<Buffer> => {
       const output = await this.#host.invokeApi(
         { bot: this, method: 'wecom.downloadMedia', args: [handle] },
-        async ([value]) => this.#media.download(z.string().min(1).parse(value)),
+        async ([value]) => {
+          try {
+            return await this.#media.download(z.string().min(1).parse(value))
+          } catch (error) {
+            if (!(error instanceof MediaError)) throw error
+            if (error.code === 'TIMEOUT') throw new Error('企业微信媒体下载已取消或超时')
+            throw new Error('企业微信媒体下载或解密失败，请检查地址、有效期和大小')
+          }
+        },
       )
       if (!Buffer.isBuffer(output)) throw new TypeError('媒体下载必须返回 Buffer')
       return output
@@ -115,6 +152,58 @@ export class WecomBotImpl implements WecomBot {
         ? { ...event, name: 'bot.online', status }
         : { ...event, name: 'bot.offline', status: 'offline' },
     )
+  }
+
+  progressProvider(callback: WecomCallback, signal: AbortSignal): ProgressProvider {
+    return {
+      host: this.#host,
+      signal,
+      open: async (_session, options) => {
+        const stream = this.#createStream(callback)
+        const markdown = options.format === 'markdown'
+        const encode = (text: string) => (markdown ? text : textToMarkdown(text))
+        let shown = false
+        let closed = false
+        let end = callback.deadline
+        return {
+          mode: 'stream',
+          maxFrameBytes: markdown ? 20480 : Math.floor(20480 / 3),
+          update: async (text) => {
+            options.signal?.throwIfAborted()
+            if (Date.now() >= end - 2000) throw this.#unavailable(callback.target, '企业微信流式回复即将过期')
+            if (!shown) end = Math.min(end, Date.now() + 600000)
+            await stream.update(encode(text))
+            shown = true
+            return { messageId: stream.id }
+          },
+          finish: async (text) => {
+            options.signal?.throwIfAborted()
+            closed = true
+            return stream.finish(encode(text))
+          },
+          sendPart: (part) => this.#reply(callback, part),
+          cancel: async () => {
+            if (shown && !closed && !signal.aborted && Date.now() < end) await stream.finish('已取消')
+          },
+        }
+      },
+    }
+  }
+
+  interactionProvider(): InteractionProvider {
+    return {
+      canPresent: canPresentWecomInteraction,
+      present: (session, card) => sendTo(this, session.target, wecom.card(wecomInteractionCard(card))),
+      update: (session, _messageId, card) =>
+        card.closed
+          ? session.send(
+              card.view.kind === 'poll' ? `投票 ${card.view.snapshot.code} 已结束。` : '此交互已结束。',
+            )
+          : sendTo(this, session.target, wecom.card(wecomInteractionCard(card))),
+      close: async (session) => {
+        await session.send('此交互已结束。')
+      },
+    }
   }
 
   bindSession(session: Session, callback: WecomCallback): WecomSession {

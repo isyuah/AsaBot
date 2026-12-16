@@ -1,4 +1,10 @@
-export { createSession, dialogueMethods, type SessionInit, stripLeadingMention } from './session.ts'
+export {
+  createSession,
+  dialogueMethods,
+  interactionProviderFor,
+  type SessionInit,
+  stripLeadingMention,
+} from './session.ts'
 export type {
   AnyEvent,
   BaseEvent,

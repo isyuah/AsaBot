@@ -6,6 +6,7 @@ import type { Bot, BotCapabilities, MessageTarget, MessageThread, SendResult } f
 import type { ApiCall } from './dispatch/api.ts'
 import type { AnyEvent, SessionServices } from './event/index.ts'
 import type { ActorIdentity } from './identity.ts'
+import type { InteractionDispatchResult, InteractionInput } from './interaction/types.ts'
 import type { Message, Sendable } from './message/index.ts'
 import type { KVStore } from './storage/index.ts'
 
@@ -14,6 +15,9 @@ export interface OutgoingMessage {
   bot: Bot
   target: MessageTarget
   message: Message
+  stage?: 'update' | 'finish'
+  finishProgress?: (content: Sendable) => Promise<SendResult>
+  signal?: AbortSignal
   /** 创建话题时，接管发送的钩子可用它发送首段并获取后续分段的目标。 */
   sendFirst?: (content: Sendable) => Promise<SendResult & { thread: MessageThread }>
   /** 接管发送的钩子可用它沿原回调通道发送每一段。 */
@@ -65,7 +69,8 @@ export interface AdapterHost {
   readonly logger: Logger
   readonly sessionServices: SessionServices
   readonly ignoreSelf: boolean
-  emit(event: AnyEvent): void
+  /** 标准宿主返回本次事件的分发完成信号，供需要结束回调的驱动等待。 */
+  emit(event: AnyEvent): void | Promise<void>
   registerBot(bot: Bot): void
   unregisterBot(bot: Bot): void
   registerUpgrade(path: string, handler: UpgradeHandler): () => void
@@ -74,6 +79,8 @@ export interface AdapterHost {
   isSuperuser(actor: ActorIdentity): boolean
   isBotAdmin(actor: ActorIdentity): boolean
   prepareOutgoing(input: OutgoingMessage): Promise<PreparedOutgoing>
+  canProgressOutgoing?(input: OutgoingMessage): boolean
+  interaction?(input: InteractionInput): InteractionDispatchResult
   invokeApi(call: ApiCall, execute: (args: unknown[]) => Promise<unknown>): Promise<unknown>
 }
 
@@ -89,6 +96,8 @@ export interface QrSetupChallenge {
 
 export interface QrConnectionSetup {
   kind: 'qr'
+  /** 允许手动配置连接。扫码时只返回授权字段，续绑时保留其余配置。 */
+  optional?: boolean
   start(signal: AbortSignal): Promise<QrSetupChallenge>
 }
 
@@ -98,6 +107,8 @@ interface AdapterMetadata {
   name: string
   version: string
   description: string
+  /** 适配器详情页展示的平台使用限制。 */
+  limitations?: string[]
   connectionTypes: string[]
   capabilities: BotCapabilities
 }

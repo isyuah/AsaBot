@@ -10,7 +10,7 @@ import {
   useFadeUp,
 } from '@asabot/panel-ui'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowLeft, Cable, ChevronRight, Plus, Radio } from 'lucide-react'
+import { ArrowLeft, Cable, ChevronRight, Info, Plus, Radio } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { api } from '../lib/api.ts'
 import { adapterPath, botDisplayName, botPath, connectionPath } from '../lib/management.ts'
@@ -130,11 +130,21 @@ function AdapterContent({ id }: { id?: string }) {
           <Card className="overflow-hidden">
             <div className="px-5 py-4">
               <h2 className="text-sm font-semibold">适配器实现能力</h2>
+              {adapter.limitations?.length ? (
+                <div className="mt-2 flex items-start gap-2 text-[13px] leading-relaxed text-fg-2">
+                  <Info aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                  <ul aria-label="使用限制" className="min-w-0 space-y-1 wrap-anywhere">
+                    {adapter.limitations.map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
             </div>
             <CapabilityPanel capabilities={adapter.capabilities} adapter />
           </Card>
           <Card className="p-5">
-            {adapter.setup?.kind === 'qr' ? (
+            {adapter.setup?.kind === 'qr' && !adapter.setup.optional ? (
               <>
                 <h2 className="text-sm font-semibold">接入方式</h2>
                 <p className="mt-2 text-[13px] text-fg-3">扫码授权后保存连接。</p>
@@ -142,6 +152,9 @@ function AdapterContent({ id }: { id?: string }) {
             ) : (
               <>
                 <h2 className="text-sm font-semibold">配置字段</h2>
+                {adapter.setup?.optional && (
+                  <p className="mt-2 text-[13px] text-fg-2">添加连接时可手动填写凭据，也可扫码授权。</p>
+                )}
                 <SchemaFields schema={adapter.configSchema} />
               </>
             )}

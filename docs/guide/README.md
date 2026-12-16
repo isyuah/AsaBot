@@ -10,6 +10,8 @@
 | --- | --- |
 | 写出第一个插件 | [plugin.md](plugin.md#最小骨架) |
 | 加命令、事件、多轮对话 | [plugin.md](plugin.md#常用配方) |
+| 读取消息和引用中的附件 | [plugin.md](plugin.md#入站媒体) |
+| 进度更新和增量回复 | [plugin.md](plugin.md#渐进式回复) |
 | 存数据 | [plugin.md](plugin.md#kv-与迁移) |
 | 定时任务和持久任务 | [plugin.md](plugin.md#定时与持久任务) |
 | 提供服务或使用别人的服务 | [plugin.md](plugin.md#服务) |
@@ -61,7 +63,14 @@ export default definePlugin({
 - `plugins/echo.ts`：配置 schema、命令选项、冷却、成员加入事件。
 - `plugins/guess.ts`：多轮对话、`store` 读写、子命令。
 - `plugins/_examples/release-notifier.ts`：插件凭据、Bearer 鉴权、GitHub HMAC 验签。
+- [适配器验收插件](../../plugins/_examples/adapter-check/index.ts) 通过 `plugins.adapter-check.config.groups` 限定 `platform`、`selfId`、`groupId`，每个字段都用字符串。发送 `/test` 查看命令，在话题中用 `/test task` 验证 30 秒和 60 秒两次投递，重启时复用原验收数据目录。
 - `packages/create/templates/plugin/`：可发布 npm 包的完整结构。
+
+在仓库根目录运行 `node --env-file-if-exists=.env.local plugins/_examples/adapter-check/run.ts`。Telegram 读取 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_BOT_ID` 和 `TELEGRAM_GROUP_ID`，可从原群的迁移通知定位新群。Discord 读取 `DISCORD_BOT_TOKEN`、`DISCORD_BOT_ID`、`DISCORD_GUILD_ID` 和可选的 `DISCORD_CHANNEL_ID`，默认选服务器中按位置排序的第一个文字频道。可以只设置其中一个平台。请使用专用测试机器人、群和服务器。
+
+验收进程使用 `config/adapter-check/` 保存独立数据，接管测试机器人的 Telegram 长轮询。Discord 使用 Gateway 接收交互时，在指定服务器注册或更新 `/asa`。配置外部交互地址时，在开启 Message Content 的测试频道直接发送普通文字命令。启动时会向测试频道发送一个小附件，通过 Gateway 接收后比对两种读取结果并删除测试消息。使用 `/asa` 时在 `command` 里填 `test media` 并附加文件，也可以回复附件发 `/test reply`。按 `Ctrl+C` 结束进程。
+
+在 Telegram 群用个人身份发送 `/test button`，在 Discord 频道用普通消息发送 `!test button`。发起人可点击按钮或在原会话回复“是”“否”。从开始发出确认提示起，Telegram 等待 120 秒，Discord 等待 30 秒。终端按事件 ID 记录命令入站估算耗时、平台确认发送耗时、回执后等待时间及交互结果。Telegram 的消息时间精确到秒，平台回执表示 API 已接受消息，客户端实际显示时间由设备端确认。
 
 ## 插件作者需要遵守的规则
 

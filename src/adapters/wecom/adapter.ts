@@ -10,6 +10,7 @@ import {
   type WecomEnterChatEvent,
   type WecomFeedbackEvent,
 } from './events.ts'
+import { wecomInteractionCard, wecomInteractionInput } from './interactions.ts'
 import { incoming, messageFrame } from './message.ts'
 import { SDKTransport, type WecomTransport } from './transport.ts'
 
@@ -87,7 +88,10 @@ export class WecomAdapter implements Adapter {
         if (current() && bot.status === 'online') this.#message(running, frame, config.botName)
       },
       event: (frame) => {
-        if (current() && bot.status === 'online') this.#event(running, frame)
+        if (current() && bot.status === 'online')
+          void this.#event(running, frame).catch((err: unknown) =>
+            this.#host.logger.warn({ err }, '企微卡片回调处理失败'),
+          )
       },
     })
   }
@@ -126,6 +130,8 @@ export class WecomAdapter implements Adapter {
         : { messageType: 'private' as const }
     const message = incoming(body, bot.media, receivedAt, botName)
     if (!message.length) return
+    const target = { type: channel.messageType, id: channel.groupId ?? actor.userId }
+    const callback = { target, reqId: headers.req_id, deadline: receivedAt + messageWindow }
     const session = createSession(
       {
         ...actor,
@@ -135,20 +141,20 @@ export class WecomAdapter implements Adapter {
         time: body.create_time ? body.create_time * 1000 : receivedAt,
         raw: undefined,
         messageId: body.msgid,
+        progressProvider: bot.progressProvider(callback, running.shutdown.signal),
+        interactionProvider: bot.interactionProvider(),
         message,
+        mediaReader: { read: (source, options) => bot.readIncomingMedia(source, options) },
         sender: { userId: actor.userId, nickname: actor.userId },
         isSuperuser: this.#host.isSuperuser(actor),
         isBotAdmin: this.#host.isBotAdmin(actor),
       },
       this.#host.sessionServices,
     )
-    const target = { type: session.messageType, id: session.groupId ?? session.userId }
-    this.#host.emit(
-      bot.bindSession(session, { target, reqId: headers.req_id, deadline: receivedAt + messageWindow }),
-    )
+    this.#host.emit(bot.bindSession(session, callback))
   }
 
-  #event(running: Running, frame: unknown): void {
+  async #event(running: Running, frame: unknown): Promise<void> {
     const receivedAt = Date.now()
     const parsed = eventFrame.safeParse(frame)
     if (!parsed.success) {
@@ -195,6 +201,41 @@ export class WecomAdapter implements Adapter {
       }
       case 'template_card_event': {
         const data = event.template_card_event
+        const interaction = wecomInteractionInput({
+          taskId: data.task_id,
+          eventKey: data.event_key,
+          selectedItems: (data.selected_items?.selected_item ?? []).map((item) => ({
+            questionKey: item.question_key,
+            optionIds: item.option_ids.option_id,
+          })),
+        })
+        const interactionResult =
+          interaction &&
+          this.#host.interaction?.({
+            ...interaction,
+            actor: { platform, selfId: bot.selfId, userId: from.userid },
+            target,
+            eventId: headers.req_id,
+            updateView: async (card) => {
+              await bot.cardUpdate(callback, data.task_id)(wecomInteractionCard(card))
+            },
+          })
+        if (interactionResult === 'handled') return
+        if (interactionResult === 'stale') {
+          await bot.cardUpdate(
+            callback,
+            data.task_id,
+          )(
+            wecomInteractionCard({
+              id: data.task_id,
+              version: interaction?.version ?? 0,
+              view: { kind: 'confirm', title: '交互已结束' },
+              actions: [],
+              closed: true,
+            }),
+          )
+          return
+        }
         const notice: WecomCardActionEvent = {
           ...common,
           name: 'notice.wecom.card.action',

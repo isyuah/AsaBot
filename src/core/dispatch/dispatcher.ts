@@ -17,8 +17,11 @@ import type {
   Session,
   SessionServices,
 } from '../event/index.ts'
-import { dialogueMethods, stripLeadingMention } from '../event/index.ts'
-import type { Message, Sendable } from '../message/index.ts'
+import { dialogueMethods, interactionProviderFor, stripLeadingMention } from '../event/index.ts'
+import { type ProgressHandle, streamProgress } from '../event/progress.ts'
+import { InteractionManager } from '../interaction/manager.ts'
+import { createSessionUi } from '../interaction/session.ts'
+import type { MediaSession, MediaStream, Message, Sendable } from '../message/index.ts'
 import { isSegment } from '../message/index.ts'
 import { resolvePermission } from '../permission.ts'
 import { pluginExecution } from '../plugin/execution.ts'
@@ -72,6 +75,12 @@ interface MatcherEntry extends Entry {
 interface CommandPath {
   path: string[]
   command: CommandDefinition
+}
+
+interface SessionMediaResources {
+  controller: AbortController
+  readers: Set<MediaStream>
+  progress: Set<ProgressHandle>
 }
 interface SignalRegistrations {
   disposers: Set<Disposer>
@@ -130,8 +139,9 @@ export class Dispatcher implements SessionServices, CommandRegistration {
   private readonly disposers = new Map<CommandDefinition, Disposer>()
   private readonly signalRegistrations = new Map<AbortSignal, SignalRegistrations>()
   private readonly limiter = new RateLimiter()
+  readonly activity = new ActivityTracker()
   private readonly prompts: PromptManager
-  private readonly activity = new ActivityTracker()
+  readonly interactions: InteractionManager
   private readonly warnedOverrideIssues = new Set<string>()
   private readonly activeTraces = new Map<string, DispatchTrace>()
   private readonly traceLinkSubscribers = new Set<(eventId: string, relatedEventId: string) => void>()
@@ -140,11 +150,14 @@ export class Dispatcher implements SessionServices, CommandRegistration {
     this.config = config
     this.logger = logger
     this.shutdown = shutdown
+    this.interactions = new InteractionManager(config, logger, shutdown, this.activity)
     this.prompts = new PromptManager(
       config.dispatch.promptTimeout,
       config.dispatch.maxPromptTimeout,
       (session, signal) => this.bindSession(session, signal),
+      (session, scope) => this.interactions.replaceWithPrompt(session, scope),
     )
+    this.interactions.setPromptReplacer((session, scope) => this.prompts.cancelForInteraction(session, scope))
   }
 
   on<K extends keyof KnownEventMap>(
@@ -334,7 +347,11 @@ export class Dispatcher implements SessionServices, CommandRegistration {
     options?: PromptOptions,
     signal?: AbortSignal,
   ): Promise<Session | null> {
-    const combined = AbortSignal.any(signal === undefined ? [this.shutdown] : [signal, this.shutdown])
+    const combined = AbortSignal.any([
+      ...(signal === undefined ? [] : [signal]),
+      ...(options?.signal === undefined ? [] : [options.signal]),
+      this.shutdown,
+    ])
     return this.prompts.prompt(session, text, combined, options)
   }
 
@@ -381,31 +398,45 @@ export class Dispatcher implements SessionServices, CommandRegistration {
     const active = { value: true }
     this.activeTraces.set(event.id, trace)
     const started = performance.now()
-    await dispatchContext.run({ eventId: event.id, trace, active }, async () => {
-      try {
-        await this.dispatchEvent(event)
-      } finally {
-        active.value = false
-        trace.duration = performance.now() - started
+    const userId = ('operatorId' in event ? event.operatorId : undefined) ?? trace.userId
+    const group = 'groupId' in event ? event.groupId : undefined
+    const bot = { platform: event.platform, selfId: event.selfId }
+    const target =
+      event.kind === 'message'
+        ? event.target
+        : group
+          ? { ...bot, type: 'group' as const, id: group }
+          : trace.userId
+            ? { ...bot, type: 'private' as const, id: trace.userId }
+            : undefined
+    await dispatchContext.run(
+      { eventId: event.id, trace, active, target, actor: userId ? { ...bot, userId } : undefined },
+      async () => {
         try {
-          await dispatchContext.run(undefined, () =>
-            this.dispatch({
-              id: randomUUID(),
-              platform: event.platform,
-              selfId: event.selfId,
-              time: Date.now(),
-              kind: 'internal',
-              name: 'dispatch.trace',
-              raw: undefined,
-              bot: event.bot,
-              trace,
-            }),
-          )
+          await this.dispatchEvent(event)
         } finally {
-          this.activeTraces.delete(event.id)
+          active.value = false
+          trace.duration = performance.now() - started
+          try {
+            await dispatchContext.run(undefined, () =>
+              this.dispatch({
+                id: randomUUID(),
+                platform: event.platform,
+                selfId: event.selfId,
+                time: Date.now(),
+                kind: 'internal',
+                name: 'dispatch.trace',
+                raw: undefined,
+                bot: event.bot,
+                trace,
+              }),
+            )
+          } finally {
+            this.activeTraces.delete(event.id)
+          }
         }
-      }
-    })
+      },
+    )
   }
 
   private async dispatchEvent(event: DispatchEvent): Promise<void> {
@@ -503,6 +534,13 @@ export class Dispatcher implements SessionServices, CommandRegistration {
       const entry = entries[index]
       if (entry === undefined) {
         const started = performance.now()
+        const interaction = this.interactions.consumeText(session)
+        if (interaction) {
+          const step = this.traceStep('prompt', interaction.owner)
+          if (step) step.duration = performance.now() - started
+          await interaction.settled
+          return
+        }
         const prompt = this.prompts.consume(session)
         if (prompt) {
           const step = this.traceStep('prompt', prompt.owner)
@@ -767,11 +805,103 @@ export class Dispatcher implements SessionServices, CommandRegistration {
     }
   }
 
-  private bindSession(session: Session, signal: AbortSignal, activity?: Activity, owner?: string): Session {
-    const view: Session = {
+  private bindSession(
+    session: Session,
+    signal: AbortSignal,
+    activity?: Activity,
+    owner?: string,
+    mediaResources: SessionMediaResources = {
+      controller: new AbortController(),
+      readers: new Set(),
+      progress: new Set(),
+    },
+  ): Session {
+    const operationSignal = (callerSignal?: AbortSignal): AbortSignal =>
+      AbortSignal.any([
+        signal,
+        this.shutdown,
+        mediaResources.controller.signal,
+        ...(callerSignal === undefined ? [] : [callerSignal]),
+      ])
+    const media: MediaSession = {
+      list: (options = {}) => session.media.list({ ...options, signal: operationSignal(options.signal) }),
+      read: (source, options = {}) =>
+        session.media.read(source, { ...options, signal: operationSignal(options.signal) }),
+      async open(source, options = {}) {
+        const reader = await session.media.open(source, {
+          ...options,
+          signal: operationSignal(options.signal),
+        })
+        let closed = false
+        const close = async (): Promise<void> => {
+          if (closed) return
+          closed = true
+          try {
+            await reader.close()
+          } finally {
+            mediaResources.readers.delete(reader)
+          }
+        }
+        if (mediaResources.controller.signal.aborted) {
+          await close()
+          throw mediaResources.controller.signal.reason
+        }
+        mediaResources.readers.add(reader)
+        const chunks = (async function* (): AsyncGenerator<Uint8Array> {
+          try {
+            yield* reader.chunks
+          } finally {
+            await close()
+          }
+        })()
+        return { ...reader, chunks, close }
+      },
+    }
+    let view: Session
+    const trackProgress = async (
+      initial?: string,
+      options: import('../event/progress.ts').ProgressOptions = {},
+    ) => {
+      const handle = await session.progress(initial, { ...options, signal: operationSignal(options.signal) })
+      const tracked: ProgressHandle = {
+        get mode() {
+          return handle.mode
+        },
+        update: (text) => handle.update(text),
+        append: (delta) => handle.append(delta),
+        async finish(text) {
+          try {
+            return await handle.finish(text)
+          } finally {
+            mediaResources.progress.delete(tracked)
+          }
+        },
+        async cancel() {
+          try {
+            await handle.cancel()
+          } finally {
+            mediaResources.progress.delete(tracked)
+          }
+        },
+      }
+      mediaResources.progress.add(tracked)
+      return tracked
+    }
+    view = {
       ...session,
+      media,
+      ui: createSessionUi(
+        () => view,
+        this.interactions,
+        interactionProviderFor(session),
+        owner ?? 'core',
+        operationSignal(),
+        activity,
+      ),
+      progress: trackProgress,
+      stream: (deltas, options = {}) =>
+        streamProgress(view, deltas, { ...options, signal: operationSignal(options.signal) }),
       ...dialogueMethods((work) => {
-        const combined = AbortSignal.any([signal, this.shutdown])
         let waiting = false
         let pending = false
         const promise = work((text, options) =>
@@ -779,7 +909,11 @@ export class Dispatcher implements SessionServices, CommandRegistration {
             .prompt(
               view,
               text,
-              combined,
+              AbortSignal.any([
+                signal,
+                this.shutdown,
+                ...(options?.signal === undefined ? [] : [options.signal]),
+              ]),
               options,
               () => {
                 pending = true
@@ -792,7 +926,9 @@ export class Dispatcher implements SessionServices, CommandRegistration {
               owner,
               activity,
             )
-            .then((answer) => (answer === null ? null : this.bindSession(answer, signal, activity, owner))),
+            .then((answer) =>
+              answer === null ? null : this.bindSession(answer, signal, activity, owner, mediaResources),
+            ),
         )
         if (!activity) return promise
         return trackPrompt(promise, () => {
@@ -846,7 +982,15 @@ export class Dispatcher implements SessionServices, CommandRegistration {
       this.shutdown,
       timeout.signal,
     ])
-    const view = event.kind === 'message' ? this.bindSession(event, signal, activity, scope.owner) : event
+    const mediaResources: SessionMediaResources = {
+      controller: new AbortController(),
+      readers: new Set(),
+      progress: new Set(),
+    }
+    const view =
+      event.kind === 'message'
+        ? this.bindSession(event, signal, activity, scope.owner, mediaResources)
+        : event
     let onAbort: () => void = () => {}
     const aborted = new Promise<never>((_resolve, reject) => {
       onAbort = () => reject(signal.reason)
@@ -854,7 +998,7 @@ export class Dispatcher implements SessionServices, CommandRegistration {
       if (signal.aborted) onAbort()
     })
     const current = dispatchContext.getStore()
-    const handlerContext = current ? { ...current, plugin: scope.owner, parent: current } : undefined
+    const handlerContext = current ? { ...current, plugin: scope.owner, parent: current, signal } : undefined
     const logError = (error: unknown): void => {
       const delivery = error instanceof DeliveryError ? error : undefined
       this.logger[
@@ -929,6 +1073,29 @@ export class Dispatcher implements SessionServices, CommandRegistration {
       if (step) step.duration = performance.now() - started
       cancelTimer()
       signal.removeEventListener('abort', onAbort)
+      mediaResources.controller.abort(new DOMException('Message handler finished', 'AbortError'))
+      for (const progress of mediaResources.progress) {
+        try {
+          await progress.cancel()
+        } catch (error) {
+          this.logger.warn(
+            { err: error, plugin: scope.owner, event: event.name, eventId: event.id },
+            'Failed to close progressive reply',
+          )
+        }
+      }
+      mediaResources.progress.clear()
+      for (const reader of mediaResources.readers) {
+        try {
+          await reader.close()
+        } catch (error) {
+          this.logger.warn(
+            { err: error, plugin: scope.owner, event: event.name, eventId: event.id },
+            'Failed to close media reader',
+          )
+        }
+      }
+      mediaResources.readers.clear()
       parent?.resume()
       activity.finish()
     }

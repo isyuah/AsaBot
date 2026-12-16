@@ -9,6 +9,7 @@ import { FeishuBotImpl } from './bot.ts'
 import { cardResponseSchema, type FeishuCardActionEvent, type FeishuCardResponse } from './cards.ts'
 import { type FeishuAccountConfig, type FeishuConfig, feishuSchema } from './config.ts'
 import type { FeishuChatUpdatedEvent, FeishuMessageReadEvent, FeishuReactionEvent } from './events.ts'
+import { feishuInteractionInput } from './interactions.ts'
 import { incomingMessage, mentionSchema, threadFields, threadOf } from './message.ts'
 import {
   type FeishuEventHandlers,
@@ -324,6 +325,7 @@ class Account {
           ...channel,
           messageId: message.message_id,
           userId: user,
+          mediaConversationId: message.chat_id,
           thread,
           time: z.coerce.number().finite().positive().parse(message.create_time),
           message: incomingMessage(
@@ -340,6 +342,13 @@ class Account {
           isSuperuser: this.host.isSuperuser({ platform: 'feishu', selfId: bot.selfId, userId: user }),
           isBotAdmin: this.host.isBotAdmin({ platform: 'feishu', selfId: bot.selfId, userId: user }),
           sentMessageIds: bot.sentMessageIds,
+          progressProvider: bot.progressProvider(),
+          interactionProvider: bot.interactionProvider(),
+          mediaReader: {
+            read: (source, options) => bot.readIncomingMedia(source, options),
+            open: (source, options) => bot.openIncomingMedia(source, options),
+          },
+          mediaMessageResolver: bot.resolveIncomingMediaMessage,
         },
         this.host.sessionServices,
       )
@@ -556,6 +565,32 @@ class Account {
         ...(thread ? { thread } : {}),
       }
       if (commandChannelResolved) bot.rememberConversation(messageId, target)
+      const interaction = feishuInteractionInput({
+        value: action.value,
+        ...(action.form_value === undefined ? {} : { formValue: action.form_value }),
+      })
+      if (interaction && !commandChannelResolved) {
+        respond({ toast: { type: 'warning', content: '无法确认原消息，请重新发起' } })
+        return
+      }
+      const interactionResult =
+        interaction &&
+        this.host.interaction?.({
+          ...interaction,
+          actor: { platform: 'feishu', selfId: bot.selfId, userId: user },
+          target,
+          messageId,
+          eventId: source.event_id,
+        })
+      if (interactionResult) {
+        respond({
+          toast: {
+            type: interactionResult === 'stale' ? 'warning' : 'success',
+            content: interactionResult === 'stale' ? '交互已结束，请重新发起' : '已收到',
+          },
+        })
+        return
+      }
       const event: FeishuCardActionEvent = {
         id: source.event_id,
         kind: 'notice',
@@ -612,6 +647,8 @@ class Account {
               isSuperuser: this.host.isSuperuser({ platform: 'feishu', selfId: bot.selfId, userId: user }),
               isBotAdmin: this.host.isBotAdmin({ platform: 'feishu', selfId: bot.selfId, userId: user }),
               sentMessageIds: bot.sentMessageIds,
+              progressProvider: bot.progressProvider(),
+              interactionProvider: bot.interactionProvider(),
             },
             this.host.sessionServices,
           ),

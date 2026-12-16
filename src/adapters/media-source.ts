@@ -3,7 +3,8 @@ import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { BlockList, isIP } from 'node:net'
 import { basename, win32 } from 'node:path'
-import { Agent } from 'undici'
+import { Agent, type Dispatcher, Dispatcher1Wrapper } from 'undici'
+import type { MediaSourceStream } from '../core/message/media.ts'
 
 const privateV4 = new BlockList()
 for (const [address, prefix] of [
@@ -64,7 +65,7 @@ export async function download(
   url: URL,
   signal: AbortSignal,
   limit: number,
-  dispatcher?: Agent,
+  dispatcher?: Dispatcher,
 ): Promise<Buffer> {
   const init = { signal, redirect: 'error' as const, dispatcher }
   const response = await fetch(url, init)
@@ -76,6 +77,120 @@ export async function download(
 }
 
 export async function remoteMedia(url: URL, signal: AbortSignal, limit: number): Promise<Buffer> {
+  const dispatcher = remoteDispatcher(url)
+  try {
+    return await download(url, signal, limit, dispatcher)
+  } finally {
+    await dispatcher.destroy()
+  }
+}
+
+export async function remoteMediaStream(
+  url: URL,
+  signal: AbortSignal,
+  limit: number,
+): Promise<MediaSourceStream> {
+  return downloadStream(url, signal, limit, remoteDispatcher(url))
+}
+
+/** 平台固定来源直接下载，公网来源由 remoteMediaStream 提供并移交受限的 dispatcher。 */
+export async function downloadStream(
+  url: URL,
+  signal: AbortSignal,
+  limit: number,
+  dispatcher?: Dispatcher,
+): Promise<MediaSourceStream> {
+  let response: Response
+  try {
+    const init = { signal, redirect: 'error' as const, dispatcher }
+    response = await fetch(url, init)
+  } catch (error) {
+    await dispatcher?.destroy()
+    throw error
+  }
+  if (!response.ok) {
+    try {
+      await response.body?.cancel()
+    } finally {
+      await dispatcher?.destroy()
+    }
+    throw new Error(`媒体 HTTP ${response.status}`)
+  }
+  const body = response.body
+  if (!body) {
+    await dispatcher?.destroy()
+    throw new Error('媒体响应没有内容流')
+  }
+  const reader = body.getReader()
+  const contentLengthHeader = response.headers.get('content-length')
+  const contentLength =
+    contentLengthHeader && /^\d+$/.test(contentLengthHeader) ? Number(contentLengthHeader) : undefined
+  if (contentLength !== undefined && contentLength > limit) {
+    try {
+      await reader.cancel()
+    } finally {
+      reader.releaseLock()
+      await dispatcher?.destroy()
+    }
+    throw new Error('响应超过大小限制')
+  }
+  let size = 0
+  let done = false
+  let closed = false
+  const close = async (): Promise<void> => {
+    if (closed) return
+    closed = true
+    try {
+      if (!done) await reader.cancel(signal.reason)
+    } finally {
+      reader.releaseLock()
+      await dispatcher?.destroy()
+    }
+  }
+  const chunks = (async function* (): AsyncGenerator<Uint8Array> {
+    try {
+      for (;;) {
+        signal.throwIfAborted()
+        const part = await reader.read()
+        if (part.done) {
+          done = true
+          return
+        }
+        size += part.value.length
+        if (size > limit) throw new Error('响应超过大小限制')
+        yield part.value
+      }
+    } finally {
+      await close()
+    }
+  })()
+  return {
+    chunks,
+    ...(contentLength === undefined ? {} : { size: contentLength }),
+    ...(response.headers.get('content-type') === null
+      ? {}
+      : { mediaType: response.headers.get('content-type')?.split(';', 1)[0]?.trim() }),
+    close,
+  }
+}
+
+export function bufferMediaStream(bytes: Buffer, mediaType?: string): MediaSourceStream {
+  let closed = false
+  const chunks = (async function* (): AsyncGenerator<Uint8Array> {
+    for (let offset = 0; offset < bytes.length && !closed; offset += 64 * 1024)
+      yield bytes.subarray(offset, offset + 64 * 1024)
+  })()
+  return {
+    chunks,
+    size: bytes.length,
+    ...(mediaType === undefined ? {} : { mediaType }),
+    async close() {
+      closed = true
+    },
+  }
+}
+
+export function remoteDispatcher(url: URL): Dispatcher {
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password)
     throw new Error('媒体来源不受信任')
   const hostname = url.hostname.replace(/^\[|\]$/g, '')
@@ -96,11 +211,7 @@ export async function remoteMedia(url: URL, signal: AbortSignal, limit: number):
       },
     },
   })
-  try {
-    return await download(url, signal, limit, dispatcher)
-  } finally {
-    await dispatcher.destroy()
-  }
+  return new Dispatcher1Wrapper(dispatcher)
 }
 
 export async function localMedia(url: URL, signal: AbortSignal, limit: number): Promise<Buffer> {
@@ -122,6 +233,30 @@ export async function localMedia(url: URL, signal: AbortSignal, limit: number): 
   } finally {
     await file.close()
   }
+}
+
+export async function silkToWav(bytes: Buffer): Promise<Buffer> {
+  const { decode, getDuration, isSilk } = await import('silk-wasm')
+  if (bytes.length > 1024 * 1024 || !isSilk(bytes) || getDuration(bytes) > 5 * 60_000)
+    throw new Error('不是可转换的 SILK 语音')
+  const rate = 24_000
+  const { data } = await decode(bytes, rate)
+  if (!data.length || data.length > 25 * 1024 * 1024 - 44) throw new Error('语音解码结果超出范围')
+  const wav = Buffer.alloc(44 + data.length)
+  wav.write('RIFF')
+  wav.writeUInt32LE(wav.length - 8, 4)
+  wav.write('WAVEfmt ', 8)
+  wav.writeUInt32LE(16, 16)
+  wav.writeUInt16LE(1, 20)
+  wav.writeUInt16LE(1, 22)
+  wav.writeUInt32LE(rate, 24)
+  wav.writeUInt32LE(rate * 2, 28)
+  wav.writeUInt16LE(2, 32)
+  wav.writeUInt16LE(16, 34)
+  wav.write('data', 36)
+  wav.writeUInt32LE(data.length, 40)
+  wav.set(data, 44)
+  return wav
 }
 
 export function mediaName(value: string | undefined): string | undefined {

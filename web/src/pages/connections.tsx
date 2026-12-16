@@ -13,9 +13,11 @@ import {
   Select,
   Skeleton,
   type Tone,
+  useFadeUp,
 } from '@asabot/panel-ui'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Cable, ChevronRight, Copy, RefreshCw, ScanLine, Trash2 } from 'lucide-react'
+import { motion } from 'motion/react'
 import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { ConnectionQrSetup } from '../components/connection-qr-setup.tsx'
@@ -142,24 +144,33 @@ function ConnectionEditor({
   const [adapterId, setAdapterId] = useState(connection?.adapter ?? initialAdapter ?? adapters[0]?.id ?? '')
   const [id] = useState(() => connection?.id ?? createUuid())
   const [removing, setRemoving] = useState(false)
-  const [rescanning, setRescanning] = useState(false)
+  const [scanning, setScanning] = useState(false)
+  const [formVersion, setFormVersion] = useState(0)
+  const fade = useFadeUp()
   const adapter = adapters.find((item) => item.id === adapterId)
-  const qr = adapter?.setup?.kind === 'qr'
+  const qrOnly = adapter?.setup?.kind === 'qr' && !adapter.setup.optional
+  const showQr = scanning || (qrOnly && !connection)
   const invalidate = () =>
     Promise.all(
       ['connections', 'bots', 'bot', 'overview'].map((key) => client.invalidateQueries({ queryKey: [key] })),
     )
   const saved = async (connectionId: string) => {
     await invalidate()
-    setRescanning(false)
+    // 凭据更新前后返回的掩码相同，保存成功后也要清除旧草稿。
+    setFormVersion((version) => version + 1)
+    setScanning(false)
     toast.success('连接已保存')
     navigate(connectionPath(connectionId))
   }
   const save = useMutation({
     mutationFn: (value: Omit<ConnectionInput, 'id' | 'adapter'>) =>
-      api.saveConnection({ ...value, id, adapter: adapterId, ...(qr && { config: {} }) }, !connection),
+      api.saveConnection({ ...value, id, adapter: adapterId, ...(qrOnly && { config: {} }) }, !connection),
     onSuccess: () => saved(id),
   })
+  const startScan = () => {
+    save.reset()
+    setScanning(true)
+  }
   const reconnect = useMutation({ mutationFn: () => api.reconnect(id), onSuccess: invalidate })
   const remove = useMutation({
     mutationFn: () => api.deleteConnection(id),
@@ -176,13 +187,13 @@ function ConnectionEditor({
       properties: {
         name: { type: 'string', title: '连接名称', minLength: 1, default: adapter?.name },
         enabled: { type: 'boolean', title: '启用连接', default: true },
-        ...(adapter?.setup?.kind !== 'qr' && { config: { ...adapter?.configSchema, title: '连接配置' } }),
+        ...(!qrOnly && { config: { ...adapter?.configSchema, title: '连接配置' } }),
       },
     }),
-    [adapter],
+    [adapter, qrOnly],
   )
   const value = connection
-    ? { name: connection.name, enabled: connection.enabled, ...(!qr && { config: connection.config }) }
+    ? { name: connection.name, enabled: connection.enabled, ...(!qrOnly && { config: connection.config }) }
     : undefined
   const issues =
     save.error instanceof ApiError
@@ -204,24 +215,24 @@ function ConnectionEditor({
           connection && (
             <>
               <Button
-                disabled={!connection.enabled || rescanning}
+                disabled={!connection.enabled || scanning}
                 loading={reconnect.isPending}
                 onClick={() => reconnect.mutate()}
               >
                 <RefreshCw className="size-3.5" />
                 立即重连
               </Button>
-              {qr && (
+              {adapter?.setup?.kind === 'qr' && (
                 <Button
                   variant={connection.state === 'reauthorize' ? 'primary' : 'secondary'}
-                  disabled={rescanning || reconnect.isPending || save.isPending}
-                  onClick={() => setRescanning(true)}
+                  disabled={scanning || reconnect.isPending || save.isPending}
+                  onClick={startScan}
                 >
                   <ScanLine className="size-3.5" />
                   重新扫码
                 </Button>
               )}
-              <Button variant="danger-ghost" disabled={rescanning} onClick={() => setRemoving(true)}>
+              <Button variant="danger-ghost" disabled={scanning} onClick={() => setRemoving(true)}>
                 <Trash2 className="size-3.5" />
                 删除
               </Button>
@@ -231,27 +242,38 @@ function ConnectionEditor({
       />
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_280px]">
         <Card className="min-w-0 p-4 sm:p-6">
-          <div className="mb-5">
+          <div className="mb-5 flex flex-wrap items-center gap-3">
             <Select
               aria-label="适配器"
               value={adapterId}
-              onValueChange={setAdapterId}
-              disabled={!!connection}
+              onValueChange={(next) => {
+                save.reset()
+                setAdapterId(next)
+              }}
+              disabled={!!connection || scanning || save.isPending}
               options={adapters.map((item) => ({ value: item.id, label: item.name }))}
             />
+            {!connection && adapter?.setup?.optional && !scanning && (
+              <Button disabled={save.isPending} onClick={startScan}>
+                <ScanLine className="size-3.5" />
+                扫码授权
+              </Button>
+            )}
           </div>
-          {adapter &&
-            (qr && (!connection || rescanning) ? (
+          {adapter && showQr && (
+            <motion.div key={adapter.id} {...fade}>
               <ConnectionQrSetup
-                key={adapter.id}
                 adapter={adapter}
                 connection={connection}
                 onSaved={(id) => void saved(id)}
-                onCancel={() => (connection ? setRescanning(false) : navigate('/bots/connections'))}
+                onCancel={() => (scanning ? setScanning(false) : navigate('/bots/connections'))}
               />
-            ) : (
+            </motion.div>
+          )}
+          {adapter && (!qrOnly || connection) && (
+            <div hidden={showQr}>
               <SchemaForm
-                key={adapter.id}
+                key={`${adapter.id}:${formVersion}`}
                 schema={schema}
                 value={value}
                 issues={issues}
@@ -261,8 +283,9 @@ function ConnectionEditor({
                 note={connection ? '保存后应用到这条连接' : '创建后开始连接'}
                 onSubmit={(value) => save.mutate(value as Omit<ConnectionInput, 'id' | 'adapter'>)}
               />
-            ))}
-          {save.error && (
+            </div>
+          )}
+          {!showQr && save.error && (
             <p role="alert" className="mt-3 text-[13px] text-danger">
               {save.error.message}
               {save.error instanceof ApiError &&

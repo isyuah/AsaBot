@@ -20,7 +20,9 @@ import type {
   PackageOperation,
   PackageSearchItem,
   PackageSort,
+  PlanAction,
   PlaygroundEventRequest,
+  PlaygroundInteractionRequest,
   PlaygroundRequest,
   PlaygroundResult,
   PluginCatalogEntry,
@@ -35,6 +37,8 @@ import type {
   SetupInput,
   Target,
   TaskAttempt,
+  TaskPlan,
+  TaskPlanDetail,
   TaskRecord,
 } from './types.ts'
 
@@ -103,6 +107,16 @@ export const api = {
   overview: () => request<Overview>('GET', '/overview'),
   tasks: (filters: Record<string, string>) =>
     request<{ items: TaskRecord[]; total: number }>('GET', `/tasks?${new URLSearchParams(filters)}`),
+  taskPlans: (filters: Record<string, string>) =>
+    request<{ items: TaskPlan[]; total: number }>('GET', `/task-plans?${new URLSearchParams(filters)}`),
+  taskPlan: (id: string) => request<TaskPlanDetail>('GET', `/task-plans/${encode(id)}`),
+  planInstances: (id: string, offset: number) =>
+    request<{ items: TaskRecord[]; total: number }>(
+      'GET',
+      `/task-plans/${encode(id)}/instances?limit=10&offset=${offset}`,
+    ),
+  planAction: (id: string, action: PlanAction, version: number, requestId?: string) =>
+    request<{ taskId?: string }>('POST', `/task-plans/${encode(id)}/${action}`, { version, requestId }),
   task: (id: string) => request<TaskRecord>('GET', `/tasks/${encode(id)}`),
   taskAttempts: (id: string) => request<TaskAttempt[]>('GET', `/tasks/${encode(id)}/attempts`),
   taskAction: (id: string, action: 'cancel' | 'retry', confirmDelivery = false) =>
@@ -240,6 +254,8 @@ export const api = {
   playground: (input: PlaygroundRequest) => request<PlaygroundResult>('POST', '/playground', input),
   playgroundEvent: (input: PlaygroundEventRequest) =>
     request<PlaygroundResult>('POST', '/playground/event', input),
+  playgroundInteraction: (input: PlaygroundInteractionRequest) =>
+    request<PlaygroundResult>('POST', '/playground/interaction', input),
 
   /** A plugin's own panel routes (ctx.panel.route), mounted at /api/panel/ext/<name>. */
   ext: <T>(plugin: string, method: string, path: string, body?: unknown) =>

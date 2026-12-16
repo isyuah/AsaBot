@@ -136,6 +136,13 @@ connections:
 
 在 OneBot 实现中配置 OneBot 11 Universal WebSocket 客户端，地址填 `ws://<host>:5140/connections/onebot-reverse/onebot/v11/ws`，token 与 `ONEBOT_REVERSE_TOKEN` 一致。对端需发送 `X-Self-ID`；多个账号可以连接同一地址。Compose 默认只在宿主机本地发布端口，远程客户端需通过反向代理访问，或将端口发布到受控网络接口。在 TLS 代理后使用 `wss://<域名>/connections/onebot-reverse/onebot/v11/ws`。
 
+## Telegram 和 Discord
+
+每个机器人在「适配器」中单独创建连接，或在 `connections` 中引用环境变量 `TELEGRAM_BOT_TOKEN`、`DISCORD_BOT_TOKEN`。容器部署时将对应变量传给运行 AsaBot 的容器。两个驱动都由服务端发起出站连接，无需开放公网回调端口。
+
+- Telegram 需要访问 Bot API 的 HTTPS 服务。迁移时先停掉旧的轮询进程，使用过 Webhook 的账号需先解除 Webhook。参见 [Telegram 接入](TELEGRAM.md)。
+- Discord 需要访问 Gateway WebSocket、REST API 和附件 CDN。安装应用时授予机器人及应用命令权限。参见 [Discord 接入](DISCORD.md)。
+
 ## HTTPS 反向代理
 
 面板对外开放时，务必通过 HTTPS 反向代理访问，并只将 AsaBot 端口暴露给代理或可信网络。代理要保留原始 `Host`（包括非默认端口），以通过面板的 Origin 检查；同时使用 HTTP/1.1 转发 `Upgrade` 和 `Connection`，让面板实时推送及反向 WebSocket 正常工作。下面是 Nginx 配置要点，证书、域名和监听地址需按实际环境替换：
@@ -168,6 +175,10 @@ server {
 面板登录限流使用 AsaBot 看到的直接连接 IP，不读取 `X-Forwarded-For`。通过同一个代理访问时，所有访客会共享代理 IP 的每分钟 10 次登录尝试额度；代理自己的按客户端 IP 限流可以增加一层保护，但不会改变应用内的共享额度。可配合 VPN、访问控制和代理限流收紧入口。
 
 ## 数据、备份和升级
+
+升级到支持周期计划的版本前，先停止实例并备份整个 `dataDir`，包括 SQLite、WAL 与插件文件。启动时框架在同一事务中增加计划、手动请求、跳过记录和任务关联字段，原有任务及投递历史保留。迁移失败会回滚，排除磁盘、权限或表名冲突后重新启动。如需回退版本，停机后配套恢复升级前的备份。
+
+同一数据库由一个调度进程管理。恢复时核对任务中心的计划时区、下一次触发和暂停状态。中断的实例会沿用原 ID 重新执行。已发送而本地结果尚未写入的窗口可能产生重复投递，业务方应按实例 ID 对账。未知或部分送达的失败需要人工核对后确认重试。
 
 数据目录包含 `asabot.db`、SQLite 的 WAL 文件以及插件数据。备份前先停止 AsaBot，再备份整个数据目录、用户插件和实际使用的配置文件；环境变量和 `.env` 应单独安全保存。恢复时使用对应的数据、插件和配置，并确保容器用户有正确的读写权限。
 

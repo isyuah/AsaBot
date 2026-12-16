@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   Client,
   Domain,
@@ -10,6 +11,8 @@ import {
   WSClient,
 } from '@larksuiteoapi/node-sdk'
 import type { Logger } from 'pino'
+import { MediaError } from '../../core/message/index.ts'
+import type { MediaSourceStream } from '../../core/message/media.ts'
 import { redactText } from '../../core/utils/redact.ts'
 import type { FeishuAccountConfig, FeishuConfig } from './config.ts'
 
@@ -28,7 +31,21 @@ export type FeishuUploadKind = 'image' | 'file' | 'audio' | 'video'
 export interface FeishuTransport {
   request(method: string, path: string, input?: FeishuRequest): Promise<unknown>
   upload(type: FeishuUploadKind, content: Buffer, name: string): Promise<unknown>
-  download(messageId: string, key: string, type: 'image' | 'file'): Promise<Buffer>
+  download(
+    messageId: string,
+    key: string,
+    type: 'image' | 'file',
+    signal?: AbortSignal,
+    maxBytes?: number,
+  ): Promise<Buffer>
+  openDownload?(
+    messageId: string,
+    key: string,
+    type: 'image' | 'file',
+    signal?: AbortSignal,
+    maxBytes?: number,
+  ): Promise<MediaSourceStream>
+  withSignal?<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T>
   start(handlers: FeishuEventHandlers): Promise<void>
   close(): void
 }
@@ -39,6 +56,7 @@ export class SDKTransport implements FeishuTransport {
   private readonly config: FeishuConfig
   private readonly sdkLogger: SDKLogger
   private readonly controller = new AbortController()
+  private readonly requestSignal = new AsyncLocalStorage<AbortSignal>()
 
   constructor(
     account: FeishuAccountConfig,
@@ -66,13 +84,16 @@ export class SDKTransport implements FeishuTransport {
     const sdkLogger = { error: report, warn: report, info() {}, debug() {}, trace() {} }
     this.sdkLogger = sdkLogger
     const signal = this.controller.signal
+    const requestSignal = this.requestSignal
     // The SDK HTTP boundary returns decoded bodies; callers validate their API envelopes.
     function request<T = unknown, R = T, D = unknown>(options: HttpRequestOptions<D>): Promise<R>
     function request(options: HttpRequestOptions<unknown>): Promise<unknown> {
       return defaultHttpInstance.request({
         ...options,
         timeout: config.apiTimeout,
-        signal,
+        signal: requestSignal.getStore()
+          ? AbortSignal.any([signal, requestSignal.getStore() as AbortSignal])
+          : signal,
         maxContentLength: config.mediaMaxBytes,
         maxBodyLength: config.mediaMaxBytes + 65536,
       })
@@ -121,30 +142,89 @@ export class SDKTransport implements FeishuTransport {
         })
   }
 
-  async download(messageId: string, key: string, type: 'image' | 'file'): Promise<Buffer> {
-    const result = await this.client.im.messageResource.get({
-      path: { message_id: messageId, file_key: key },
-      params: { type },
-    })
-    const stream = result.getReadableStream()
-    const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(this.config.apiTimeout)])
-    const abort = () => stream.destroy(new Error('Resource download aborted'))
-    signal.addEventListener('abort', abort, { once: true })
+  async download(
+    messageId: string,
+    key: string,
+    type: 'image' | 'file',
+    operationSignal?: AbortSignal,
+    requestedMaxBytes = this.config.mediaMaxBytes,
+  ): Promise<Buffer> {
+    const source = await this.openDownload(messageId, key, type, operationSignal, requestedMaxBytes)
     const chunks: Buffer[] = []
     let size = 0
     try {
-      signal.throwIfAborted()
-      for await (const chunk of stream) {
-        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      for await (const chunk of source.chunks) {
+        const bytes = Buffer.from(chunk)
         size += bytes.length
-        if (size > this.config.mediaMaxBytes) throw new Error('Resource exceeds mediaMaxBytes')
         chunks.push(bytes)
       }
-      return Buffer.concat(chunks)
+      return Buffer.concat(chunks, size)
     } finally {
-      signal.removeEventListener('abort', abort)
-      stream.destroy()
+      await source.close()
     }
+  }
+
+  async openDownload(
+    messageId: string,
+    key: string,
+    type: 'image' | 'file',
+    operationSignal?: AbortSignal,
+    requestedMaxBytes = this.config.mediaMaxBytes,
+  ): Promise<MediaSourceStream> {
+    const signals = [
+      this.controller.signal,
+      AbortSignal.timeout(this.config.apiTimeout),
+      ...(operationSignal === undefined ? [] : [operationSignal]),
+    ]
+    const signal = AbortSignal.any(signals)
+    return this.requestSignal.run(signal, async () => {
+      signal.throwIfAborted()
+      const result = await this.client.im.messageResource.get({
+        path: { message_id: messageId, file_key: key },
+        params: { type },
+      })
+      const stream = result.getReadableStream()
+      const abort = () =>
+        stream.destroy(
+          signal.reason instanceof Error
+            ? signal.reason
+            : new DOMException('Resource download aborted', 'AbortError'),
+        )
+      signal.addEventListener('abort', abort, { once: true })
+      let size = 0
+      let closed = false
+      const limit = Math.min(this.config.mediaMaxBytes, requestedMaxBytes)
+      const close = async (): Promise<void> => {
+        if (closed) return
+        closed = true
+        signal.removeEventListener('abort', abort)
+        stream.destroy()
+      }
+      const chunks = (async function* (): AsyncGenerator<Uint8Array> {
+        try {
+          signal.throwIfAborted()
+          for await (const chunk of stream) {
+            const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+            size += bytes.length
+            if (size > limit) throw new MediaError('TOO_LARGE')
+            yield bytes
+          }
+        } finally {
+          await close()
+        }
+      })()
+      try {
+        signal.throwIfAborted()
+      } catch (error) {
+        await close()
+        throw error
+      }
+      return { chunks, close }
+    })
+  }
+
+  withSignal<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+    return this.requestSignal.run(signal, work)
   }
 
   async start(handlers: FeishuEventHandlers): Promise<void> {

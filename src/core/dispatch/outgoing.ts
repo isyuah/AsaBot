@@ -10,6 +10,7 @@ interface Hook {
   plugin: string
   priority: number
   handler: BeforeSend
+  progress: boolean
 }
 
 export class OutgoingHooks {
@@ -23,8 +24,12 @@ export class OutgoingHooks {
 
   enabled: (owner: string, input: OutgoingMessage) => boolean = () => true
 
-  add(plugin: string, handler: BeforeSend, priority: number): () => void {
-    const hook = { plugin, handler, priority }
+  canProgress(input: OutgoingMessage): boolean {
+    return this.hooks.every((hook) => hook.progress || !this.enabled(hook.plugin, input))
+  }
+
+  add(plugin: string, handler: BeforeSend, priority: number, progress = false): () => void {
+    const hook = { plugin, handler, priority, progress }
     this.hooks.push(hook)
     return () => {
       const index = this.hooks.indexOf(hook)
@@ -37,6 +42,7 @@ export class OutgoingHooks {
     let message = input.message
     for (const hook of [...this.hooks].sort((a, b) => b.priority - a.priority)) {
       if (!this.hooks.includes(hook) || !this.enabled(hook.plugin, input)) continue
+      if (input.stage === 'update' && !hook.progress) throw new SendBlockedError(hook.plugin)
       let timer: NodeJS.Timeout | undefined
       let blocked = false
       let timedOut = false
@@ -62,9 +68,10 @@ export class OutgoingHooks {
           this.logger.warn({ plugin: hook.plugin }, 'Before-send hook timed out')
         } else if (result === false) blocked = true
         else if (result !== undefined) {
-          if (!Array.isArray(result))
+          if (!Array.isArray(result) && input.stage === 'update') blocked = true
+          else if (!Array.isArray(result))
             return { deliver: () => pluginExecution.run(hook.plugin, () => result.deliver()) }
-          message = result
+          else message = result
         }
       } catch (error) {
         this.logger.error({ err: error, plugin: hook.plugin }, 'Before-send hook failed')

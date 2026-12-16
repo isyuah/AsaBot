@@ -706,6 +706,10 @@ export class PluginManager {
     )
   }
 
+  lifecycleSignal(name: string): AbortSignal | undefined {
+    return this.entries.get(name)?.context?.lifecycleSignal
+  }
+
   isEnabledFor(name: string, event: BotIdentity & { groupId?: string }): boolean {
     if (name === 'core') return true
     const groupKey = groupKeyOf(event)

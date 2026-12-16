@@ -18,11 +18,27 @@ import { DeliveryAttempt, DeliveryError } from '../../core/delivery.ts'
 import { dispatchContext } from '../../core/dispatch/trace.ts'
 import { NotConnectedError, UnsupportedError } from '../../core/errors.ts'
 import type { Session } from '../../core/event/index.ts'
-import { isSegment, type Message, normalizeSendable, type Sendable, seg } from '../../core/message/index.ts'
+import type { ProgressProvider } from '../../core/event/progress.ts'
+import type { InteractionProvider, InteractionView } from '../../core/interaction/types.ts'
+import {
+  isSegment,
+  MediaError,
+  type Message,
+  normalizeSendable,
+  type Sendable,
+  seg,
+} from '../../core/message/index.ts'
+import type {
+  MediaMessageResolver,
+  MediaReadOptions,
+  MediaReadSource,
+  MediaSourceStream,
+} from '../../core/message/media.ts'
 import { messageTargetSchema, threadSchema } from '../../core/target.ts'
 import { LruSet } from '../../core/utils/lru.ts'
 import { redactText } from '../../core/utils/redact.ts'
 import { constantTimeEqual } from '../../core/utils/security.ts'
+import { bufferMediaStream } from '../media-source.ts'
 import {
   chatMode,
   chatPath,
@@ -36,6 +52,7 @@ import {
 } from './api.ts'
 import { cardSchema, type FeishuElement, feishu } from './cards.ts'
 import type { FeishuConfig } from './config.ts'
+import { feishuInteractionCard } from './interactions.ts'
 import {
   decodeMessageResource,
   type FeishuMessageInfo,
@@ -53,6 +70,17 @@ export interface FeishuBot extends Bot {
 }
 export function isFeishu(bot: Bot): bot is FeishuBot {
   return bot.platform === 'feishu' && 'feishu' in bot
+}
+
+function isMediaSourceStream(value: unknown): value is MediaSourceStream {
+  if (value === null || typeof value !== 'object' || !('close' in value) || typeof value.close !== 'function')
+    return false
+  const chunks = Reflect.get(value, 'chunks')
+  return (
+    chunks !== null &&
+    typeof chunks === 'object' &&
+    typeof Reflect.get(chunks, Symbol.asyncIterator) === 'function'
+  )
 }
 
 const sentSchema = threadFields
@@ -96,6 +124,9 @@ export const feishuCapabilities = {
     'getGroupMember',
     'getGroupMembers',
     'getMessage',
+    'media.read',
+    'progress.edit',
+    'interaction.cards',
     'getForward',
     'kickMember',
     'deleteMessage',
@@ -355,6 +386,91 @@ export class FeishuBotImpl implements FeishuBot {
     )
     if (bytes === undefined) return source
     return this.client.upload(type, bytes, name)
+  }
+
+  progressProvider(): ProgressProvider {
+    return {
+      host: this.host,
+      signal: this.shutdown.signal,
+      open: async ({ target, messageId }, options) => {
+        const markdown = options.format === 'markdown'
+        const card = (text: string) => feishu.message([feishu.markdown(text)])
+        const attempt = new DeliveryAttempt(this, target)
+        let response: z.output<typeof sentSchema> | undefined
+        let thread = target.thread
+        let last: string | undefined
+        const write = async (text: string) => {
+          options.signal?.throwIfAborted()
+          this.assertOnline()
+          if (!response) {
+            const reference = thread?.rootMessageId ?? messageId
+            const output = await this.host.invokeApi(
+              { bot: this, method: 'feishu.replyInThread', args: [target, reference, text] },
+              async (args) => {
+                const [destination, root, content] = z
+                  .tuple([messageTargetSchema, idSchema, z.string().min(1)])
+                  .parse(args)
+                return attempt.request(
+                  () =>
+                    this.client.data('POST', `${messagePath(root)}/reply`, sentSchema, {
+                      data: {
+                        ...(destination.thread && { reply_in_thread: true }),
+                        msg_type: markdown ? 'interactive' : 'text',
+                        content: JSON.stringify(markdown ? card(content) : { text: content }),
+                        uuid: randomUUID(),
+                      },
+                    }),
+                  classifyFeishuSend,
+                )
+              },
+            )
+            response = sentSchema.parse(output)
+            attempt.confirm({ messageId: response.message_id })
+            thread = this.sentThread(response, thread)
+            this.sentMessageIds.add(response.message_id)
+            this.rememberConversation(response.message_id, { ...target, thread })
+          } else if (last !== text) {
+            const id = response.message_id
+            await attempt.request(
+              () => (markdown ? this.feishu.updateCard(id, card(text)) : this.feishu.editMessage(id, text)),
+              classifyFeishuSend,
+            )
+          }
+          last = text
+          options.signal?.throwIfAborted()
+          return response
+        }
+        return {
+          mode: 'edit',
+          minInterval: 500,
+          maxFrameBytes: markdown ? 12000 : 24000,
+          update: async (text) => ({ messageId: (await write(text)).message_id, thread }),
+          finish: async (text) =>
+            this.recordSent(
+              target,
+              await write(text),
+              [markdown ? seg.markdown(text) : seg.text(text)],
+              thread,
+            ),
+          sendPart: (part) => sendTo(this, { ...target, thread }, part),
+          cancel: async () => {
+            if (response && !this.shutdown.signal.aborted) await this.deleteMessage(response.message_id)
+          },
+        }
+      },
+    }
+  }
+
+  interactionProvider(): InteractionProvider {
+    return {
+      canPresent: (view) => canPresentInteraction(view),
+      present: (session, card) => sendTo(this, session.target, feishu.card(feishuInteractionCard(card))),
+      update: async (_session, messageId, card) => {
+        await this.feishu.updateCard(messageId, feishuInteractionCard(card))
+        return { messageId }
+      },
+      close: async (_session, messageId) => this.deleteMessage(messageId),
+    }
   }
 
   private send(target: MessageTarget, content: Sendable, openThreadAt?: string): Promise<SendResult> {
@@ -618,6 +734,69 @@ export class FeishuBotImpl implements FeishuBot {
     return decodeMessageResource(message, channel.messageType)
   }
 
+  async readIncomingMedia(
+    source: MediaReadSource,
+    options: Required<Pick<MediaReadOptions, 'format' | 'maxBytes' | 'signal'>>,
+  ): Promise<Buffer> {
+    if (options.format !== 'original') throw new MediaError('UNSUPPORTED')
+    const key = source.segment.data.file
+    if (!key) throw new MediaError('INVALID_REF')
+    try {
+      const type = source.segment.type === 'image' ? 'image' : 'file'
+      const bytes = await this.host.invokeApi(
+        { bot: this, method: 'feishu.downloadResource', args: [source.messageId, key, type] },
+        async (args) => {
+          const [messageId, fileKey, resourceType] = z
+            .tuple([idSchema, idSchema, z.enum(['image', 'file'])])
+            .parse(args)
+          return this.client.download(messageId, fileKey, resourceType, options.signal, options.maxBytes)
+        },
+      )
+      if (!Buffer.isBuffer(bytes)) throw new MediaError('DOWNLOAD_FAILED')
+      if (bytes.length > options.maxBytes) throw new MediaError('TOO_LARGE')
+      return bytes
+    } catch (error) {
+      if (options.signal.aborted) throw options.signal.reason
+      if (error instanceof MediaError) throw error
+      if (classifyFeishuSend(error)?.code === 'DELIVERY_TIMEOUT') throw new MediaError('TIMEOUT')
+      throw new MediaError('DOWNLOAD_FAILED')
+    }
+  }
+
+  async openIncomingMedia(
+    source: MediaReadSource,
+    options: Required<Pick<MediaReadOptions, 'format' | 'maxBytes' | 'signal'>>,
+  ): Promise<MediaSourceStream> {
+    if (options.format !== 'original') throw new MediaError('UNSUPPORTED')
+    const key = source.segment.data.file
+    if (!key) throw new MediaError('INVALID_REF')
+    try {
+      const type = source.segment.type === 'image' ? 'image' : 'file'
+      const result = await this.host.invokeApi(
+        { bot: this, method: 'feishu.downloadResource', args: [source.messageId, key, type] },
+        async (args) => {
+          const [messageId, fileKey, resourceType] = z
+            .tuple([idSchema, idSchema, z.enum(['image', 'file'])])
+            .parse(args)
+          return this.client.openDownload(messageId, fileKey, resourceType, options.signal, options.maxBytes)
+        },
+      )
+      if (Buffer.isBuffer(result)) return bufferMediaStream(result)
+      if (isMediaSourceStream(result)) return result
+      throw new MediaError('DOWNLOAD_FAILED')
+    } catch (error) {
+      if (options.signal.aborted) throw options.signal.reason
+      if (error instanceof MediaError) throw error
+      if (classifyFeishuSend(error)?.code === 'DELIVERY_TIMEOUT') throw new MediaError('TIMEOUT')
+      throw new MediaError('DOWNLOAD_FAILED')
+    }
+  }
+
+  readonly resolveIncomingMediaMessage: MediaMessageResolver = async (messageId, signal) => {
+    const message = await this.client.withSignal(signal, () => this.getMessage(messageId))
+    return { ...message, conversationId: message.chatId }
+  }
+
   async getMessageResource(messageId: string): Promise<z.output<typeof messageResource>> {
     const items = await this.getMessageResources(messageId)
     const message = items.find((item) => item.message_id === messageId)
@@ -695,4 +874,16 @@ export class FeishuBotImpl implements FeishuBot {
   async getFriendList(): Promise<UserInfo[]> {
     throw new UnsupportedError('feishu', 'getFriendList')
   }
+}
+
+function canPresentInteraction(view: InteractionView): boolean {
+  if (view.kind === 'select' || view.kind === 'multiSelect' || view.kind === 'paginate')
+    return view.options.length <= 20
+  if (view.kind === 'menu') return view.items.length <= 20
+  if (view.kind === 'form')
+    return (
+      view.fields.length <= 10 && view.fields.every((field) => !field.options || field.options.length <= 20)
+    )
+  if (view.kind === 'poll') return view.options.length <= 20
+  return true
 }

@@ -129,6 +129,32 @@ ctx.on('notice.member.join', async (event, signal) => {
 
 常用事件：`notice.member.join/leave/mute/unmute/role`、`notice.message.recall`、`notice.poke`、`request.friend`、`request.group.join`、`request.group.invite`。请求事件可调用 `approve()` / `reject()`。平台专属通知用 `notice.<platform>.<type>`，原始数据在 `raw`。第二个参数是插件卸载时 abort 的 `AbortSignal`。
 
+监听平台通知时，从对应的适配器入口导入类型守卫，再按 `platformType` 收窄 `raw`。下面的插件分别统计 Telegram 原生投票变更和 Discord 批量删除中的条目数。
+
+```ts
+import { definePlugin } from '@asabot/core'
+import { isDiscordNotice } from '@asabot/core/discord'
+import { isTelegramNotice } from '@asabot/core/telegram'
+
+export default definePlugin({
+  name: 'notice-example',
+  setup(ctx) {
+    ctx.on('notice.telegram.poll_answer', (event) => {
+      if (isTelegramNotice(event) && event.platformType === 'poll_answer') {
+        ctx.logger.info({ selected: event.raw.option_ids.length }, '用户更新了投票选择')
+      }
+    })
+    ctx.on('notice.discord.message.bulkDeleted', (event) => {
+      if (isDiscordNotice(event) && event.platformType === 'MESSAGE_DELETE_BULK') {
+        ctx.logger.info({ count: event.raw.ids.length }, '频道批量删除消息')
+      }
+    })
+  },
+})
+```
+
+Telegram 的 `poll_answer` 来自机器人发送的非匿名原生投票，撤票时选项列表为空。`session.ui.poll()` 使用框架交互计票。Discord 的服务器成员事件携带 `guildId`，向频道发消息时需要单独指定频道目标。消息删除事件可能只有频道和消息 ID。[Telegram 接入](../TELEGRAM.md) · [Discord 接入](../DISCORD.md)
+
 ### 消息段与会话回复
 
 ```ts
@@ -143,6 +169,61 @@ ctx.command('hello').action(async ({ session }) => {
 - 内容可以是字符串、消息段或消息段数组；字符串按纯文本处理。
 - 常用段：`seg.text`、`seg.at`、`seg.image`、`seg.audio`、`seg.markdown`、`seg.button`。
 - 发送时会按机器人能力降级不支持的段，例如按钮变成「文本：命令」。
+
+### 入站媒体
+
+`session.media.list()` 枚举当前消息中的图片、语音、视频和文件，读取操作不会在枚举时提前发生。通过 `source: 'reply'` 或 `'all'` 可包含引用消息中的附件：
+
+```ts
+ctx.command('describe <image:image>').action(async ({ session, args, signal }) => {
+  const result = await session.media.read(args.image, { signal })
+  return `${result.mediaType}，${result.size} 字节`
+})
+```
+
+`read()` 接受命令解析得到的原消息段，或 `list()` 返回的 `MediaRef`。框架拒绝插件自行构造、复制或从其他会话取得的媒体段。`open()` 返回 `chunks: AsyncIterable<Uint8Array>` 和 `close()`，可配合 `for await...of` 逐块处理。默认读取上限是 20 MiB，单次读取最长 30 秒，调用时可用 `maxBytes`、`timeout`、`format` 和 `signal` 覆盖默认值。处理器结束、超时、插件卸载及连接关闭时会取消读取并回收流。
+
+读取失败会抛出 `MediaError`，根据 `error.code` 区分来源无效、过期、超限、超时、解密失败和平台不支持。跨平台能力可用 `supports(session.bot, 'media.read')` 检查；WAV 转换用 `media.wav` 能力判断。
+
+### 选择、表单和投票
+
+```ts
+const result = await session.ui.form({
+  title: '活动报名',
+  fields: {
+    seats: { type: 'number', label: '人数', required: true, min: 1, max: 8 },
+    slot: { type: 'select', label: '场次', required: true, options: [
+      { id: 'am', label: '上午', value: 9 }, { id: 'pm', label: '下午', value: 14 },
+    ] },
+  },
+})
+if (result.status === 'submitted') await session.reply(`${result.value.slot} 点，共 ${result.value.seats} 人`)
+```
+
+字段可用 `text`、`number`、`select`、`multiSelect`、`boolean`。`validate` 返回 `true` 或错误提示，支持异步校验。`defaultValue` 在跳过时生效，`retries` 默认 2。文字表单可回复“上一项”“跳过”，最后回复“修改 1”或“确认”。`paginate` 的 `load(cursor, signal)` 返回 `{ items, nextCursor? }`，首次游标为 `undefined`。`carousel` 每次展示一个选项。`menu` 的子项放入 `children`，结果包含标签路径。
+
+`await session.ui.poll({ title, options, multiple: true, allowChange: true, timeout: '5m' })` 创建多人投票。群成员用卡片或“投票 短码 编号”参与，按用户计票。投票可持续到命令结束之后，卸载或重启会结束这次交互，需长期保存的业务记录写入插件存储。
+
+### 渐进式回复
+
+`session.progress()` 返回与当前消息及平台回复通道绑定的句柄。通过 `update()` 替换状态快照，或用 `append()` 累积增量，最后调用 `finish()` 交付完整正文：
+
+```ts
+ctx.command('inspect <image:image>').action(async ({ session, args, signal }) => {
+  const reply = await session.progress('正在读取图片…', { signal })
+  const image = await session.media.read(args.image, { signal })
+  await reply.update('正在整理识别结果…')
+  return reply.finish(`识别到 ${image.mediaType} 图片，共 ${image.size} 字节`)
+})
+```
+
+`finish(text?)` 不传正文时使用累计内容，并返回最终 `SendResult`。进度句柄提供 `mode`，可为 `stream`、`edit`、`typing` 或 `final`。`stream()` 接收 `AsyncIterable<string>`，按增量输出并在成功后自动完成。默认最短更新间隔为 500 毫秒，累计正文上限为 1 MiB，可用 `minInterval`、`maxBytes`、`format` 和 `signal` 调整。
+
+企业微信和 QQ Claw 单聊使用原生流式回复，飞书、Telegram 和 Discord 发送并编辑原消息，微信 ClawBot 显示输入状态后发送一次最终正文。OneBot 11 和不支持更新的适配器会只发送最终正文。更新失败后保留平台的投递错误结果，只有首次更新被明确判定为未发送且不支持时才回退到最终回复。处理器结束、取消、超时或插件卸载时会终止活动进度并关闭平台资源。
+
+QQ 单聊流式正文适合用 `append` 追加。改写已显示的前缀会撤回前一条并占用新的回复次数。需要连续改写时，连接可选 `typing`。从 `@asabot/core/qq-claw` 导入 `isQQClawSession` 后，可用群消息的 `session.replyPrivate?.(content)` 私聊发送者。订阅 `notice.qq_claw` 并用 `isQQClawNotice` 读取平台事件，`eventId` 是 QQ 事件包外层 ID。[QQ Claw 接入](../QQ-CLAW.md)
+
+发送钩子默认只参与最终投递。需要检查中间快照的钩子可在 `ctx.beforeSend` 的 options 中声明 `{ progress: true }`，此类钩子仍可修改快照或阻止发送，不能接管中间更新。存在其他启用的普通发送钩子时，框架选用最终回复路径，保证最终内容仍经过全部现有策略。
 
 ### 多轮对话
 
@@ -175,7 +256,41 @@ ctx.db.prepare('INSERT OR REPLACE INTO p_scores_best (user_id, score) VALUES (?,
 
 KV 读取时惰性删除过期项。迁移按插件记录版本，只执行新增步骤；通过 `ctx.db.exec` 直接建的表，在清除插件数据时不会被自动删除。
 
+### 订阅业务事件
+
+在 `setup` 中注册订阅，框架在插件激活后投递事件。定义中的名称以发布插件名开头，以 `.v1` 等主版本结尾。事件定义适合放在独立模块，供多个插件引用。
+
+```ts
+const completed = defineBusinessEvent('signup.completed.v1', z.object({ activityId: z.string() }))
+ctx.events.on(completed, async (event, signal) => {
+  signal.throwIfAborted()
+  if (event.target) await ctx.send(event.target, `已报名 ${event.data.activityId}`)
+}, { scope: 'target', timeout: '5s' })
+```
+
+发布插件在保存报名记录后调用 `await ctx.events.emit(completed, { activityId })`。各订阅并行执行，逐项检查 `results` 中的 `handled`、`failed`、`timeout`、`cancelled` 和 `skipped`。跨重启的提醒应按业务 ID 登记持久任务，并在启动时从已保存记录对账。
+
 ### 定时与持久任务
+
+周期提醒在 `setup` 注册处理器，再按业务记录登记计划。持久化完整目标让重启后的提醒仍回到原账号和话题。
+
+```ts
+const reminders = ctx.task<string>('weekly', async (text, run) => {
+  run.signal.throwIfAborted()
+  const target = run.occurrence?.target
+  if (target) await ctx.send(target, text)
+})
+ctx.command('订阅提醒').permission('bot.admin').action(({ session }) => {
+  reminders.repeat('读书会即将开始', {
+    key: session.channelKey, target: session.target,
+    schedule: { cron: '0 8 * * 6', timezone: 'Asia/Shanghai' },
+    misfire: { mode: 'latest', maxAge: '2h' }, overlap: 'skip',
+  })
+  return '已订阅每周六的提醒'
+})
+```
+
+`misfire` 支持 `skip`、`latest` 和 `{ mode: 'catchUp', limit: 3 }`。`overlap` 默认 `skip`，可选 `queueLatest` 或 `parallel` 搭配 `maxConcurrent`。`run.occurrence` 包含计划、修订号、触发方式、计划时刻、目标和稳定的 `occurrenceId`。外部投递按实例 ID 和业务 ID 去重，回执未知时从任务中心核对已确认消息再重试。
 
 ```ts
 ctx.cron('0 9 * * *', async (signal) => {
@@ -253,6 +368,24 @@ const config = z.object({
 - `consumes` 匹配必需或可选服务；省略时列出所有已发现插件。
 - 保存的是插件名；所选插件卸载后原值保留，面板会标记为不可用。
 - 运行时用 `ctx.plugins.get(name)` 判断插件是否仍在目录中。
+
+字符串或字符串数组字段也可以显示为会话目标选择器：
+
+```ts
+const config = z.object({
+  target: z.string().meta({
+    title: '通知目标',
+    'x-asabot-options': { source: 'targets' },
+  }),
+  targets: z.array(z.string().meta({
+    'x-asabot-options': { source: 'targets' },
+  })).default([]),
+})
+```
+
+- 选项来自机器人、群组和最近会话，支持搜索；`platform` 可只列出某个平台的目标。
+- 选择器仍允许手动输入完整的 `platform[:selfId]:type:id`；数组字段把元数据放在 `items` 的 schema 上。
+- 目标字段仍按普通字符串保存，插件按 `ctx.config` / `ctx.configFor` 读取即可。
 
 ### 查询其他插件
 

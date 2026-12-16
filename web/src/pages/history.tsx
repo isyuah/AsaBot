@@ -2,6 +2,7 @@ import {
   Avatar,
   Button,
   Card,
+  CopyButton,
   cn,
   EmptyState,
   ErrorState,
@@ -213,6 +214,7 @@ export function HistoryPage() {
                   threadId={channel.thread?.id}
                   subtitle={`${channel.last.direction === 'out' ? '机器人：' : channel.last.nickname ? `${channel.last.nickname}：` : ''}${channel.last.text || '[非文本消息]'}`}
                   time={channel.last.time}
+                  copyValue={channel.channel}
                   icon={
                     channel.thread ? (
                       <MessagesSquare className="size-4" />
@@ -241,6 +243,14 @@ export function HistoryPage() {
                   ? `${platformName(current.platform)} · 机器人 ${current.selfId} · 共 ${current.count} 条`
                   : '所有会话的消息按时间排列'}
               </div>
+              {current && (
+                <div className="mt-1 flex min-w-0 items-center gap-1">
+                  <span className="truncate font-mono text-[11px] text-fg-3" title={current.channel}>
+                    {current.channel}
+                  </span>
+                  <CopyButton value={current.channel} label="复制会话目标" />
+                </div>
+              )}
             </div>
             <Input
               icon={<Search />}
@@ -310,6 +320,7 @@ function ChannelButton({
   threadId,
   subtitle,
   time,
+  copyValue,
   icon,
 }: {
   active: boolean
@@ -318,18 +329,14 @@ function ChannelButton({
   threadId?: string
   subtitle?: string
   time?: number
+  copyValue?: string
   icon: React.ReactNode
 }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={active}
-      aria-label={threadId ? withTopic(title, threadId) : undefined}
-      title={withTopic(title, threadId)}
+    <div
       className={cn(
-        'relative flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left transition-colors',
-        active ? 'text-fg' : 'text-fg-2 hover:bg-surface-2/70',
+        'group/channel relative flex items-center rounded-[10px] transition-colors',
+        !active && 'hover:bg-surface-2/70',
       )}
     >
       {active && (
@@ -339,20 +346,39 @@ function ChannelButton({
           className="absolute inset-0 rounded-[10px] bg-accent-soft"
         />
       )}
-      <span className="relative flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-[9px] bg-surface-2 text-fg-2">
-        {icon}
-      </span>
-      <span className="relative min-w-0 flex-1">
-        <span className="flex items-center justify-between gap-2">
-          <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{title}</span>
-          {threadId && <span className="shrink-0 text-[11px] text-fg-3">话题 {threadId.slice(-6)}</span>}
-          {time !== undefined && (
-            <span className="shrink-0 text-[11px] text-fg-3">{formatRelative(time)}</span>
-          )}
+      <button
+        type="button"
+        onClick={onClick}
+        aria-pressed={active}
+        aria-label={threadId ? withTopic(title, threadId) : undefined}
+        title={withTopic(title, threadId)}
+        className={cn(
+          'relative flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 px-2.5 py-2 text-left transition-colors',
+          active ? 'text-fg' : 'text-fg-2',
+        )}
+      >
+        <span className="relative flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-[9px] bg-surface-2 text-fg-2">
+          {icon}
         </span>
-        {subtitle && <span className="block truncate text-[12px] text-fg-3">{subtitle}</span>}
-      </span>
-    </button>
+        <span className="relative min-w-0 flex-1">
+          <span className="flex items-center justify-between gap-2">
+            <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{title}</span>
+            {threadId && <span className="shrink-0 text-[11px] text-fg-3">话题 {threadId.slice(-6)}</span>}
+            {time !== undefined && (
+              <span className="shrink-0 text-[11px] text-fg-3">{formatRelative(time)}</span>
+            )}
+          </span>
+          {subtitle && <span className="block truncate text-[12px] text-fg-3">{subtitle}</span>}
+        </span>
+      </button>
+      {copyValue && (
+        <CopyButton
+          value={copyValue}
+          label="复制会话目标"
+          className="relative mr-1 opacity-0 transition-opacity group-hover/channel:opacity-100 focus-visible:opacity-100 max-sm:opacity-100"
+        />
+      )}
+    </div>
   )
 }
 
@@ -386,7 +412,12 @@ function MessageRow({
             <span className={cn('font-medium', outgoing ? 'text-accent' : 'text-fg')}>
               {outgoing ? '机器人' : (message.nickname ?? message.userId)}
             </span>
-            {!outgoing && message.nickname && <span className="font-mono text-fg-3">{message.userId}</span>}
+            {!outgoing && (
+              <span className="inline-flex items-center gap-0.5">
+                {message.nickname && <span className="font-mono text-fg-3">{message.userId}</span>}
+                {message.userId && <CopyButton value={message.userId} label="复制用户 ID" />}
+              </span>
+            )}
             {showChannel && (
               <span className="break-all text-fg-3">
                 {withTopic(targetTitle(message.target, names), message.target.thread?.id)}

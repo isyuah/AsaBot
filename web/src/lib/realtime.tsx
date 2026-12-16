@@ -53,14 +53,18 @@ function applyFrame(
       void client.invalidateQueries({ queryKey: ['overview'] })
       break
     case 'policies':
+      void client.invalidateQueries({ queryKey: ['task-plans'] })
       void client.invalidateQueries({ queryKey: ['bot'] })
       void client.invalidateQueries({ queryKey: ['pluginBots'] })
       void client.invalidateQueries({ queryKey: ['group'] })
       break
     case 'task':
+      void client.invalidateQueries({ queryKey: ['task-plans'] })
       void client.invalidateQueries({ queryKey: ['tasks'] })
       break
     case 'hello':
+      void client.invalidateQueries({ queryKey: ['task-plans'] })
+      void client.invalidateQueries({ queryKey: ['tasks'] })
       client.setQueryData<Overview>(['overview'], frame.overview)
       client.setQueryData<BotView[]>(['bots'], frame.overview.bots)
       break

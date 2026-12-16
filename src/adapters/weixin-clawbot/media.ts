@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { z } from 'zod'
-import { seg } from '../../core/message/index.ts'
-import { base64Media, download, localMedia, mediaName, remoteMedia } from '../media-source.ts'
+import { MediaError, seg } from '../../core/message/index.ts'
+import { base64Media, download, localMedia, mediaName, remoteMedia, silkToWav } from '../media-source.ts'
 import { type cdnSchema, type IlinkRequest, uploadSchema } from './protocol.ts'
 
 type CdnMedia = z.output<typeof cdnSchema>
@@ -65,30 +65,6 @@ function decodeKey(imageKey: string | undefined, mediaKey: string | undefined): 
   throw new Error('媒体加密密钥长度不正确')
 }
 
-async function toWav(bytes: Buffer): Promise<Buffer> {
-  const { decode, getDuration, isSilk } = await import('silk-wasm')
-  if (bytes.length > 1024 * 1024 || !isSilk(bytes) || getDuration(bytes) > 5 * 60_000)
-    throw new Error('不是可转换的 SILK 语音')
-  const rate = 24_000
-  const { data } = await decode(bytes, rate)
-  if (!data.length || data.length > maxMedia - 44) throw new Error('语音解码结果超出范围')
-  const wav = Buffer.alloc(44 + data.length)
-  wav.write('RIFF')
-  wav.writeUInt32LE(wav.length - 8, 4)
-  wav.write('WAVEfmt ', 8)
-  wav.writeUInt32LE(16, 16)
-  wav.writeUInt16LE(1, 20)
-  wav.writeUInt16LE(1, 22)
-  wav.writeUInt32LE(rate, 24)
-  wav.writeUInt32LE(rate * 2, 28)
-  wav.writeUInt16LE(2, 32)
-  wav.writeUInt16LE(16, 34)
-  wav.write('data', 36)
-  wav.writeUInt32LE(data.length, 40)
-  wav.set(data, 44)
-  return wav
-}
-
 export class WeixinMedia {
   readonly #references = new Map<string, MediaReference>()
   readonly #shutdown: AbortSignal
@@ -106,26 +82,58 @@ export class WeixinMedia {
     return kind === 'file' ? seg.file(handle, { name }) : seg[kind](handle)
   }
 
-  async download(handle: string, format: 'original' | 'wav', signal = this.#signal()): Promise<Buffer> {
+  async download(
+    handle: string,
+    format: 'original' | 'wav',
+    signal = this.#signal(),
+    maxBytes = maxMedia,
+  ): Promise<Buffer> {
     const entry = this.#references.get(handle)
-    if (!entry) throw new Error('微信媒体已过期或不属于此机器人')
-    if (format === 'wav' && entry.kind !== 'audio') throw new Error('只有 SILK 语音可转换为 WAV')
+    if (!entry) throw new MediaError('EXPIRED')
+    if (format === 'wav' && entry.kind !== 'audio') throw new MediaError('UNSUPPORTED')
+    const limit = Math.min(maxMedia, maxBytes)
+    const operationSignal = AbortSignal.any([signal, this.#shutdown, AbortSignal.timeout(mediaTimeout)])
+    let url: URL
     try {
-      const url = resolveCdnUrl('download', entry.ref.full_url, entry.ref.encrypt_query_param)
-      const key = decodeKey(entry.imageKey, entry.ref.aes_key)
+      url = resolveCdnUrl('download', entry.ref.full_url, entry.ref.encrypt_query_param)
+    } catch {
+      throw new MediaError('DOWNLOAD_FAILED')
+    }
+    let key: Buffer | undefined
+    try {
+      key = decodeKey(entry.imageKey, entry.ref.aes_key)
       if (!key && entry.kind !== 'image') throw new Error('微信未提供媒体加密密钥')
-      let bytes = await download(url, signal, maxMedia + (key ? 16 : 0))
-      if (key) {
+    } catch {
+      throw new MediaError('DECODE_FAILED')
+    }
+    let encrypted: Buffer
+    try {
+      encrypted = await download(url, operationSignal, limit + (key ? 16 : 0))
+    } catch (error) {
+      if (operationSignal.aborted) throw operationSignal.reason
+      if (error instanceof Error && error.message.includes('大小限制')) throw new MediaError('TOO_LARGE')
+      throw new MediaError('DOWNLOAD_FAILED')
+    }
+    let bytes = encrypted
+    if (key) {
+      try {
         const cipher = createDecipheriv('aes-128-ecb', key, null)
         bytes = Buffer.concat([cipher.update(bytes), cipher.final()])
+      } catch {
+        throw new MediaError('DECODE_FAILED')
       }
-      if (bytes.length > maxMedia) throw new Error('媒体超过大小限制')
-      const result = format === 'wav' ? await toWav(bytes) : bytes
-      signal.throwIfAborted()
-      return result
-    } catch {
-      throw new Error(signal.aborted ? '微信媒体下载已取消或超时' : '微信媒体下载、解密或转码失败')
     }
+    if (bytes.length > limit) throw new MediaError('TOO_LARGE')
+    let result: Buffer
+    try {
+      result = format === 'wav' ? await silkToWav(bytes) : bytes
+    } catch {
+      operationSignal.throwIfAborted()
+      throw new MediaError('DECODE_FAILED')
+    }
+    operationSignal.throwIfAborted()
+    if (result.length > limit) throw new MediaError('TOO_LARGE')
+    return result
   }
 
   async upload(userId: string, segment: OutboundMedia, request: IlinkRequest) {

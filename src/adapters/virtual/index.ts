@@ -16,10 +16,13 @@ import { botActions } from '../../core/bot.ts'
 import { dispatchContext } from '../../core/dispatch/trace.ts'
 import { UnsupportedError } from '../../core/errors.ts'
 import type { BaseEvent, NoticeEvent, RequestEvent } from '../../core/event/index.ts'
-import { createSession } from '../../core/event/index.ts'
-import type { Message, Sendable } from '../../core/message/index.ts'
-import { normalizeSendable, seg } from '../../core/message/index.ts'
+import { createSession, type Session } from '../../core/event/index.ts'
+import type { ProgressProvider } from '../../core/event/progress.ts'
+import type { InteractionCard, InteractionInput, InteractionProvider } from '../../core/interaction/types.ts'
+import type { Message, Segment, Sendable } from '../../core/message/index.ts'
+import { MediaError, normalizeSendable, seg } from '../../core/message/index.ts'
 import { neutralSegments } from '../../core/message/lower.ts'
+import type { MediaReadOptions, MediaReadSource } from '../../core/message/media.ts'
 import { LruSet } from '../../core/utils/lru.ts'
 
 /** 虚拟机器人记录的目标、消息和关联事件。 */
@@ -46,6 +49,26 @@ export interface VirtualAction {
   eventId?: string
 }
 
+export interface VirtualMediaInput {
+  data: Buffer
+  expiresAt?: number
+  error?: MediaError
+}
+
+interface VirtualMediaRecord {
+  data: Buffer
+  expiresAt?: number
+  error?: MediaError
+}
+
+interface VirtualInteractionRecord {
+  session: Pick<Session, 'target' | 'platform' | 'selfId' | 'userId'>
+  card: InteractionCard
+  messageId: string
+  eventId?: string
+  closed: boolean
+}
+
 export type VirtualRequestInput = RequestEvent extends infer Event
   ? Event extends RequestEvent
     ? Omit<Event, keyof BaseEvent | 'approve' | 'reject'> & Pick<Event, 'name'>
@@ -69,7 +92,157 @@ export class VirtualBot implements Bot {
   readonly sentMessageIds = new LruSet<string>(1000)
   private readonly messages = new Map<string, MessageInfo>()
   private readonly forwards = new Map<string, ForwardMessage[]>()
+  private readonly media = new WeakMap<object, VirtualMediaRecord>()
+  private readonly interactions = new Map<string, VirtualInteractionRecord>()
   private readonly host: AdapterHost
+  private lifetime = new AbortController()
+
+  get signal() {
+    return this.lifetime.signal
+  }
+  disconnect() {
+    this.lifetime.abort()
+    this.lifetime = new AbortController()
+  }
+
+  progressProvider(): ProgressProvider {
+    return {
+      host: this.host,
+      signal: this.signal,
+      open: async ({ target }, options) => {
+        const mode = (['stream', 'edit', 'typing'] as const).find((item) =>
+          this.capabilities.actions.includes(`progress.${item}`),
+        )
+        if (!mode) return undefined
+        const id = randomUUID()
+        const action = async (stage: string, text?: string, cancellable = true) => {
+          if (cancellable) options.signal?.throwIfAborted()
+          const method = `progress.${stage}`
+          await this.host.invokeApi({ bot: this, method, args: [text] }, async ([value]) =>
+            this.recordAction(method, { mode, id, text: value }),
+          )
+        }
+        if (mode === 'typing') {
+          await action('typing')
+          return { mode, cancel: () => action('stopTyping', undefined, false) }
+        }
+        return {
+          mode,
+          update: async (text) => {
+            await action('update', text)
+            return { messageId: id }
+          },
+          finish: async (text) => {
+            await action('finish', text)
+            return this.record(
+              target.type,
+              target.id,
+              [options.format === 'markdown' ? seg.markdown(text) : seg.text(text)],
+              id,
+            )
+          },
+          cancel: () => action('cancel', undefined, false),
+        }
+      },
+    }
+  }
+
+  interactionProvider(): InteractionProvider {
+    return {
+      canPresent: () => this.capabilities.actions.includes('interaction.cards'),
+      present: async (session, card) => {
+        const messageId = `virtual-ui:${card.id}`
+        this.interactions.set(card.id, {
+          session: {
+            target: session.target,
+            platform: session.platform,
+            selfId: session.selfId,
+            userId: session.userId,
+          },
+          card,
+          messageId,
+          ...(dispatchContext.getStore()?.active.value
+            ? { eventId: dispatchContext.getStore()?.eventId }
+            : {}),
+          closed: false,
+        })
+        this.pruneClosedInteractions()
+        this.recordAction('interaction.present', {
+          interactionId: card.id,
+          card,
+          target: session.target,
+          userId: session.userId,
+        })
+        return { messageId }
+      },
+      update: async (_session, messageId, card) => {
+        const active = this.interactions.get(card.id)
+        if (!active) throw new Error(`虚拟交互 ${card.id} 已结束`)
+        active.card = card
+        active.closed = card.closed ?? false
+        this.recordAction('interaction.update', { interactionId: card.id, card })
+        return { messageId }
+      },
+      close: async (_session, messageId) => {
+        const interactionId = messageId.replace(/^virtual-ui:/, '')
+        const interaction = this.interactions.get(interactionId)
+        if (interaction) {
+          interaction.closed = true
+          interaction.card = { ...interaction.card, closed: true }
+        }
+        this.recordAction('interaction.close', { interactionId })
+      },
+    }
+  }
+
+  interactionDetails(
+    interactionId: string,
+  ):
+    | { card: InteractionCard; target: Session['target']; userId: string; eventId?: string; closed: boolean }
+    | undefined {
+    const interaction = this.interactions.get(interactionId)
+    if (!interaction) return undefined
+    return {
+      card: interaction.card,
+      target: interaction.session.target,
+      userId: interaction.session.userId,
+      ...(interaction.eventId === undefined ? {} : { eventId: interaction.eventId }),
+      closed: interaction.closed,
+    }
+  }
+
+  respondInteraction(
+    interactionId: string,
+    action: string,
+    data?: unknown,
+    options: { user?: string; version?: number; eventId?: string } = {},
+  ): boolean {
+    const interaction = this.interactions.get(interactionId)
+    if (!interaction || interaction.closed) return false
+    const input: InteractionInput = {
+      interactionId,
+      version: options.version ?? interaction.card.version,
+      action,
+      ...(data === undefined ? {} : { data }),
+      actor: {
+        platform: interaction.session.platform,
+        selfId: interaction.session.selfId,
+        userId: options.user ?? interaction.session.userId,
+      },
+      target: interaction.session.target,
+      messageId: interaction.messageId,
+      eventId: options.eventId ?? randomUUID(),
+    }
+    return this.host.interaction?.(input) === 'handled'
+  }
+
+  private pruneClosedInteractions(): void {
+    if (this.interactions.size <= 1000) return
+    for (const [id, interaction] of this.interactions) {
+      if (interaction.closed) this.interactions.delete(id)
+      if (this.interactions.size <= 1000) return
+    }
+  }
 
   constructor(host: AdapterHost, selfId: string, capabilities: Partial<BotCapabilities> = {}) {
     this.host = host
@@ -77,7 +250,7 @@ export class VirtualBot implements Bot {
     this.defaultCapabilities = {
       segments: neutralSegments,
       textStyles: ['bold', 'italic', 'underline', 'strike', 'code', 'spoiler'],
-      actions: [...botActions, 'getAvatarUrl'],
+      actions: [...botActions, 'getAvatarUrl', 'media.read', 'media.wav'],
       ...capabilities,
     }
     this.currentCapabilities = this.defaultCapabilities
@@ -158,6 +331,32 @@ export class VirtualBot implements Bot {
 
   rememberMessage(message: MessageInfo): void {
     this.messages.set(message.messageId, message)
+  }
+
+  registerMedia(segment: Segment, input: Buffer | VirtualMediaInput): void {
+    if (!['image', 'audio', 'video', 'file'].includes(segment.type))
+      throw new TypeError('虚拟媒体必须绑定到图片、语音、视频或文件段')
+    const media = Buffer.isBuffer(input) ? { data: input } : input
+    this.media.set(segment, {
+      data: Buffer.from(media.data),
+      ...(media.expiresAt === undefined ? {} : { expiresAt: media.expiresAt }),
+      ...(media.error === undefined ? {} : { error: media.error }),
+    })
+  }
+
+  async readMedia(
+    source: MediaReadSource,
+    options: Required<Pick<MediaReadOptions, 'format' | 'maxBytes' | 'signal'>>,
+  ): Promise<Buffer> {
+    options.signal.throwIfAborted()
+    const entry = this.media.get(source.segment)
+    if (!entry) throw new MediaError('UNAVAILABLE')
+    if (entry.expiresAt !== undefined && entry.expiresAt <= Date.now()) throw new MediaError('EXPIRED')
+    if (entry.error) throw entry.error
+    if (entry.data.length > options.maxBytes) throw new MediaError('TOO_LARGE')
+    if (options.format === 'wav' && entry.data.toString('ascii', 0, 4) !== 'RIFF')
+      throw new MediaError('DECODE_FAILED')
+    return Buffer.from(entry.data)
   }
 
   recordAction(action: string, params: Record<string, unknown>): void {
@@ -279,6 +478,7 @@ export class VirtualAdapter implements Adapter {
 
   async stop(): Promise<void> {
     this.bot.status = 'offline'
+    this.bot.disconnect()
     this.host.unregisterBot(this.bot)
   }
 
@@ -306,6 +506,34 @@ export class VirtualAdapter implements Adapter {
     return this.run(async () => (await this.dispatchMessage(content, options)).sends)
   }
 
+  async respond(
+    interactionId: string,
+    action: string,
+    data?: unknown,
+    options?: { user?: string; version?: number; eventId?: string },
+  ): Promise<boolean> {
+    const handled = this.bot.respondInteraction(interactionId, action, data, options)
+    if (handled) await this.host.whenIdle()
+    return handled
+  }
+
+  click(
+    interactionId: string,
+    action: string,
+    data?: unknown,
+    options?: { user?: string; version?: number; eventId?: string },
+  ): Promise<boolean> {
+    return this.respond(interactionId, action, data, options)
+  }
+
+  submit(
+    interactionId: string,
+    data: unknown,
+    options?: { user?: string; version?: number; eventId?: string },
+  ): Promise<boolean> {
+    return this.respond(interactionId, 'submit', data, options)
+  }
+
   async dispatchMessage(
     content: string | Message,
     options: VirtualMessageOptions,
@@ -323,6 +551,9 @@ export class VirtualAdapter implements Adapter {
         messageId: id,
         userId: options.user,
         message: typeof content === 'string' ? [seg.text(content)] : content,
+        progressProvider: this.bot.progressProvider(),
+        interactionProvider: this.bot.interactionProvider(),
+        mediaReader: { read: (source, mediaOptions) => this.bot.readMedia(source, mediaOptions) },
         sender: { userId: options.user, nickname: options.nickname ?? options.user, role: options.role },
         isSuperuser:
           options.superuser ??

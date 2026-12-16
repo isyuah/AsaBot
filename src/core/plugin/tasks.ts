@@ -9,6 +9,11 @@ import type { Storage } from '../storage/index.ts'
 import { type Duration, parseDuration } from '../utils/duration.ts'
 import { redactText } from '../utils/redact.ts'
 import { pluginExecution } from './execution.ts'
+import type { PlanRule } from './recurrence.ts'
+import { type PlanHandle, TaskConflictError, type TaskOccurrence, TaskPlans } from './task-plans.ts'
+import { enqueueTask } from './task-queue.ts'
+
+export { TaskConflictError } from './task-plans.ts'
 
 export const taskStates = [
   'pending',
@@ -43,6 +48,7 @@ export interface TaskPolicy {
 }
 
 export interface TaskRecord<T = unknown> {
+  occurrence?: TaskOccurrence
   id: string
   plugin: string
   name: string
@@ -76,6 +82,7 @@ export interface TaskAttempt {
 }
 
 export interface TaskQuery {
+  planId?: string
   plugin?: string
   name?: string
   state?: TaskState
@@ -85,7 +92,7 @@ export interface TaskQuery {
 }
 
 /** 插件按逻辑键管理任务，每次 schedule 创建独立的任务及历史。 */
-export interface TaskHandle<T> {
+export interface TaskHandle<T> extends PlanHandle<T> {
   schedule(payload: T, options: TaskOptions): string
   cancel(key: string): boolean
   list(): TaskRecord<T>[]
@@ -96,10 +103,15 @@ export interface TaskHandle<T> {
 
 export type TaskHandler<T> = (
   payload: T,
-  context: { signal: AbortSignal; taskId: string; attempt: number; key: string; runAt: number },
+  context: {
+    signal: AbortSignal
+    taskId: string
+    attempt: number
+    key: string
+    runAt: number
+    occurrence?: TaskOccurrence
+  },
 ) => unknown | Promise<unknown>
-
-export class TaskConflictError extends Error {}
 
 interface Registration {
   plugin: string
@@ -140,6 +152,9 @@ const policySchema = z
 
 /** 应用级单实例调度器，拥有执行代际、状态及数据库生命周期。 */
 export class TaskService {
+  readonly plans: TaskPlans
+  private readonly runDetached: (work: () => void) => void
+  private readonly enabled: (plugin: string, target: PlanRule['target']) => boolean
   private readonly storage: Storage
   private readonly config: Config
   private readonly logger: Logger
@@ -152,13 +167,28 @@ export class TaskService {
   private queued = false
   private alive = false
 
-  constructor(storage: Storage, config: Config, logger: Logger) {
+  constructor(
+    storage: Storage,
+    config: Config,
+    logger: Logger,
+    enabled: TaskService['enabled'],
+    runDetached: TaskService['runDetached'],
+  ) {
     this.storage = storage
     this.config = config
     this.logger = logger
+    this.enabled = enabled
+    this.runDetached = runDetached
+    this.plans = new TaskPlans(
+      storage,
+      config.timezone,
+      (plugin, name) => this.registrations.get(identity(plugin, name))?.active === true,
+      enabled,
+      () => this.changed(),
+    )
   }
 
-  start(): void {
+  recover(): void {
     const now = Date.now()
     const db = this.storage.db
     db.exec('BEGIN IMMEDIATE')
@@ -177,8 +207,13 @@ export class TaskService {
       db.exec('ROLLBACK')
       throw error
     }
-    this.alive = true
     this.clean()
+  }
+
+  // Plugin setup can register work before the configured adapters have started.
+  start(): void {
+    this.alive = true
+    this.wake()
     this.sweep = setInterval(() => {
       try {
         this.clean()
@@ -263,29 +298,11 @@ export class TaskService {
     const key = options.key ?? randomUUID()
     for (const previous of this.storage.db
       .prepare(
-        "SELECT id FROM tasks WHERE plugin = ? AND name = ? AND key = ? AND state IN ('pending', 'running', 'retry_wait', 'cancelling')",
+        "SELECT id FROM tasks WHERE plugin = ? AND name = ? AND key = ? AND plan_id IS NULL AND state IN ('pending', 'running', 'retry_wait', 'cancelling')",
       )
       .all(registration.plugin, registration.name, key))
       this.cancel(String(previous.id), 'superseded')
-    const now = Date.now()
-    const id = randomUUID()
-    this.storage.db
-      .prepare(
-        'INSERT INTO tasks (id, plugin, name, key, payload, state, run_at, next_run_at, created_at, updated_at, policy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      )
-      .run(
-        id,
-        registration.plugin,
-        registration.name,
-        key,
-        json,
-        'pending',
-        Math.trunc(runAt),
-        Math.trunc(runAt),
-        now,
-        now,
-        JSON.stringify(registration.policy),
-      )
+    const id = enqueueTask(this.storage.db, registration, key, json, runAt)
     this.changed(id)
     return key
   }
@@ -297,7 +314,9 @@ export class TaskService {
 
   latest(plugin: string, name: string, key: string): TaskRecord | undefined {
     const row = this.storage.db
-      .prepare('SELECT * FROM tasks WHERE plugin = ? AND name = ? AND key = ? ORDER BY rowid DESC LIMIT 1')
+      .prepare(
+        'SELECT * FROM tasks WHERE plugin = ? AND name = ? AND key = ? AND plan_id IS NULL ORDER BY rowid DESC LIMIT 1',
+      )
       .get(plugin, name, key)
     return row ? this.record(row) : undefined
   }
@@ -309,6 +328,7 @@ export class TaskService {
       ['plugin', options.plugin],
       ['name', options.name],
       ['state', options.state],
+      ['plan_id', options.planId],
     ] as const) {
       if (value !== undefined) {
         conditions.push(`${column} = ?`)
@@ -332,7 +352,7 @@ export class TaskService {
   list(plugin: string, name: string): TaskRecord[] {
     return this.storage.db
       .prepare(
-        "SELECT * FROM tasks WHERE plugin = ? AND name = ? AND state IN ('pending', 'running', 'retry_wait', 'cancelling') ORDER BY run_at, key",
+        "SELECT * FROM tasks WHERE plugin = ? AND name = ? AND plan_id IS NULL AND state IN ('pending', 'running', 'retry_wait', 'cancelling') ORDER BY run_at, key",
       )
       .all(plugin, name)
       .map((row) => this.record(row))
@@ -407,6 +427,13 @@ export class TaskService {
         "DELETE FROM tasks WHERE id IN (SELECT id FROM tasks WHERE state IN ('succeeded', 'failed', 'cancelled') ORDER BY finished_at DESC, rowid DESC LIMIT -1 OFFSET ?)",
       ).run(this.config.tasks.maxHistory)
       db.exec('DELETE FROM task_attempts WHERE task_id NOT IN (SELECT id FROM tasks)')
+      db.prepare('DELETE FROM task_plan_requests WHERE expires_at<=?').run(now)
+      db.prepare('DELETE FROM task_plan_skips WHERE created_at<?').run(
+        now - this.config.tasks.historyRetention,
+      )
+      db.prepare(
+        'DELETE FROM task_plan_skips WHERE rowid IN (SELECT rowid FROM task_plan_skips ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET ?)',
+      ).run(this.config.tasks.maxHistory)
       db.exec('COMMIT')
     } catch (error) {
       db.exec('ROLLBACK')
@@ -415,15 +442,19 @@ export class TaskService {
   }
 
   private record(row: Row): TaskRecord {
+    const occurrence: TaskOccurrence | undefined =
+      row.occurrence === null ? undefined : JSON.parse(String(row.occurrence))
+    const lock = occurrence?.occurrenceId ?? identity(String(row.plugin), String(row.name), String(row.key))
     const registration = this.registrations.get(identity(String(row.plugin), String(row.name)))
     const state = row.state as TaskState
     const waiting = state === 'pending' || state === 'retry_wait'
     const blockedReason = !registration?.active
       ? '任务处理器未激活'
-      : waiting && this.locks.has(identity(String(row.plugin), String(row.name), String(row.key)))
+      : waiting && this.locks.has(lock)
         ? '等待同键的上一次执行结束'
         : undefined
     return {
+      ...(occurrence ? { occurrence } : {}),
       id: String(row.id),
       plugin: String(row.plugin),
       name: String(row.name),
@@ -448,12 +479,14 @@ export class TaskService {
       canRetry:
         state === 'failed' &&
         registration?.active === true &&
-        !this.locks.has(identity(String(row.plugin), String(row.name), String(row.key))) &&
-        !this.storage.db
-          .prepare(
-            "SELECT 1 FROM tasks WHERE plugin = ? AND name = ? AND key = ? AND state IN ('pending', 'running', 'retry_wait', 'cancelling') LIMIT 1",
-          )
-          .get(String(row.plugin), String(row.name), String(row.key)),
+        !this.locks.has(lock) &&
+        (occurrence
+          ? Boolean(this.plans.get(occurrence.planId)) && this.enabled(String(row.plugin), occurrence.target)
+          : !this.storage.db
+              .prepare(
+                "SELECT 1 FROM tasks WHERE plugin = ? AND name = ? AND key = ? AND plan_id IS NULL AND state IN ('pending', 'running', 'retry_wait', 'cancelling') LIMIT 1",
+              )
+              .get(String(row.plugin), String(row.name), String(row.key))),
     }
   }
 
@@ -471,42 +504,85 @@ export class TaskService {
   private wake(): void {
     if (!this.alive || this.queued) return
     this.queued = true
-    queueMicrotask(() => {
-      this.queued = false
-      if (!this.alive) return
-      try {
-        this.pump()
-      } catch (error) {
-        this.logger.error({ error: this.errorText(error) }, 'Task scheduler failed')
-        this.cancelTimer = scheduleTimeout(1_000, () => this.wake(), true)
-      }
-    })
+    this.runDetached(() =>
+      queueMicrotask(() => {
+        this.queued = false
+        if (!this.alive) return
+        try {
+          this.pump()
+        } catch (error) {
+          this.logger.error({ error: this.errorText(error) }, 'Task scheduler failed')
+          this.cancelTimer = scheduleTimeout(1_000, () => this.wake(), true)
+        }
+      }),
+    )
   }
 
   private pump(): void {
     this.cancelTimer?.()
     this.cancelTimer = undefined
-    if (this.running.size >= this.config.tasks.maxConcurrent) return
-    const rows = this.storage.db
-      .prepare(
-        "SELECT * FROM tasks WHERE state IN ('pending', 'retry_wait') ORDER BY next_run_at, created_at, rowid",
+    const now = Date.now()
+    const active = [...this.registrations.values()].filter((r) => r.active)
+    let next = Infinity
+    for (const registration of active) next = Math.min(next, this.plans.pump(registration, now))
+    const slots = this.config.tasks.maxConcurrent - this.running.size
+    if (slots > 0) {
+      const candidates: { task: TaskRecord; registration: Registration; order: number }[] = []
+      const due = this.storage.db.prepare(`SELECT rowid AS seq,* FROM tasks
+        WHERE plugin=? AND name=? AND state IN ('pending','retry_wait') AND next_run_at<=?
+        AND (next_run_at,created_at,rowid)>(?,?,?) ORDER BY next_run_at,created_at,rowid LIMIT 64`)
+      const future = this.storage.db.prepare(
+        `SELECT next_run_at FROM tasks WHERE plugin=? AND name=? AND state IN ('pending','retry_wait') AND next_run_at>? ORDER BY next_run_at LIMIT 1`,
       )
-      .all()
-    let next = Number.POSITIVE_INFINITY
-    for (const row of rows) {
-      if (this.running.size >= this.config.tasks.maxConcurrent) break
-      const task = this.record(row)
-      const registration = this.registrations.get(identity(task.plugin, task.name))
-      if (!registration?.active || this.locks.has(identity(task.plugin, task.name, task.key))) continue
-      if (task.nextRunAt > Date.now()) {
-        next = Math.min(next, task.nextRunAt)
-        continue
+      for (const registration of active) {
+        const { plugin, name } = registration
+        const upcoming = future.get(plugin, name, now)
+        if (upcoming) next = Math.min(next, Number(upcoming.next_run_at))
+        let cursor = [Number.MIN_SAFE_INTEGER, 0, 0]
+        let available = slots
+        while (available > 0) {
+          const rows = due.all(plugin, name, now, ...cursor)
+          for (const row of rows) {
+            cursor = [Number(row.next_run_at), Number(row.created_at), Number(row.seq)]
+            const task = this.record(row)
+            if (task.blockedReason) continue
+            const occurrence = task.occurrence
+            if (occurrence) {
+              if (!this.enabled(plugin, occurrence.target)) {
+                this.storage.db
+                  .prepare(
+                    "UPDATE tasks SET state='cancelled',cancel_reason='disabled',error='目标已停用',finished_at=?,updated_at=? WHERE id=?",
+                  )
+                  .run(now, now, task.id)
+                this.changed(task.id)
+                continue
+              }
+              // Retries and interrupted runs retain their place ahead of later occurrences.
+              const earlier = this.storage.db
+                .prepare(`SELECT 1 FROM tasks WHERE plan_id=? AND id<>?
+                AND (state IN ('running','cancelling','retry_wait') OR (state='pending' AND rowid<?))
+                AND (state IN ('running','cancelling') OR rowid<?) LIMIT 1 OFFSET ?`)
+                .get(
+                  occurrence.planId,
+                  task.id,
+                  Number(row.seq),
+                  Number(row.seq),
+                  Number(row.parallelism) - 1,
+                )
+              if (earlier) continue
+            }
+            candidates.push({ task, registration, order: Number(row.seq) })
+            if (--available === 0) break
+          }
+          if (rows.length < 64) break
+        }
       }
-      this.execute(task, registration)
+      candidates.sort((a, b) => a.task.nextRunAt - b.task.nextRunAt || a.order - b.order)
+      for (const { task, registration } of candidates.slice(0, slots)) this.execute(task, registration)
     }
-    if (Number.isFinite(next) && this.running.size < this.config.tasks.maxConcurrent)
+    if (Number.isFinite(next))
       this.cancelTimer = scheduleTimeout(
-        Math.min(2_147_483_647, Math.max(0, next - Date.now())),
+        Math.min(60_000, Math.max(0, next - Date.now())),
         () => this.wake(),
         true,
       )
@@ -538,7 +614,7 @@ export class TaskService {
       persisted: false,
     }
     this.running.set(task.id, execution)
-    const lock = identity(task.plugin, task.name, task.key)
+    const lock = task.occurrence?.occurrenceId ?? identity(task.plugin, task.name, task.key)
     this.locks.add(lock)
     if (task.policy.timeout !== undefined)
       execution.cancelTimeout = scheduleTimeout(
@@ -573,6 +649,7 @@ export class TaskService {
             attempt: task.attempt + 1,
             key: task.key,
             runAt: task.runAt,
+            occurrence: task.occurrence,
           }),
         ),
       )
@@ -628,7 +705,12 @@ export class TaskService {
       !delivery ||
       (delivery.outcome === 'not_sent' &&
         (delivery.code === 'NO_BOT_ONLINE' || delivery.code === 'RATE_LIMITED'))
-    const retry = failed && !cancelled && safeToRetry && failures <= task.policy.maxRetries
+    const retry =
+      failed &&
+      !cancelled &&
+      safeToRetry &&
+      failures <= task.policy.maxRetries &&
+      (!task.occurrence || Boolean(this.plans.get(task.occurrence.planId)))
     const savedDelivery = delivery ? JSON.stringify(delivery) : null
     const error = reason === 'timeout' ? '任务执行超时' : failure ? this.errorText(failure.error) : undefined
     const state: TaskState = cancelled ? 'cancelled' : retry ? 'retry_wait' : failed ? 'failed' : 'succeeded'
@@ -659,6 +741,14 @@ export class TaskService {
         savedDelivery,
         task.id,
       )
+      if (task.occurrence && terminal.has(state)) {
+        db.prepare('UPDATE task_plans SET last_result=?, updated_at=? WHERE id=? AND revision=?').run(
+          JSON.stringify({ taskId: task.id, state, time: now }),
+          now,
+          task.occurrence.planId,
+          task.occurrence.revision,
+        )
+      }
       db.exec('COMMIT')
     } catch (cause) {
       db.exec('ROLLBACK')
@@ -714,6 +804,7 @@ export class PersistentTasks {
       return this.service.latest(this.owner, name, key) as TaskRecord<T> | undefined
     }
     return {
+      ...this.service.plans.bind<T>(registration, this.assertActive),
       schedule: (payload, settings) => {
         this.assertActive()
         return this.service.schedule(registration, payload, settings)

@@ -34,6 +34,7 @@ import { Scheduler } from '../scheduler.ts'
 import type { KVStore } from '../storage/index.ts'
 import { type Target, targetSchema } from '../target.ts'
 import { type Duration, parseDuration } from '../utils/duration.ts'
+import type { BusinessEvents } from './business-event.ts'
 import { PluginCredentials } from './credentials.ts'
 import { type PluginDefinition, serviceDependencies } from './definition.ts'
 import { pluginExecution } from './execution.ts'
@@ -66,6 +67,7 @@ export class Context<Config = undefined> {
 
   /** 读取当前插件的凭据，或用它们校验外部请求。 */
   readonly credentials: PluginCredentials
+  readonly events: BusinessEvents
 
   /** 查询插件目录；每次调用返回当前快照，包含停用或加载失败的插件。 */
   readonly plugins = {
@@ -135,6 +137,7 @@ export class Context<Config = undefined> {
     this.kv = app.storage.store(name, () => this.assertActive())
     this.credentials = new PluginCredentials(app.storage.credentials, name, () => this.assertActive())
     this.tasks = new PersistentTasks(app.tasks, name, this.controller.signal, () => this.assertActive())
+    this.events = app.businessEvents.bind(name, this.controller.signal)
   }
 
   /** 当前插件的唯一名称。 */
@@ -160,6 +163,9 @@ export class Context<Config = undefined> {
   /** 插件卸载时中止的信号，可传给异步任务。 */
   get signal(): AbortSignal {
     this.assertActive()
+    return this.controller.signal
+  }
+  get lifecycleSignal(): AbortSignal {
     return this.controller.signal
   }
   /** 当前插件独立命名空间的键值存储。 */
@@ -319,9 +325,9 @@ export class Context<Config = undefined> {
     return this.app.dispatcher.middleware(this.scope, fn, options)
   }
   /** 注册发送前钩子；可修改、拦截或接管发送，返回移除函数。 */
-  beforeSend(fn: BeforeSend, options: { priority?: number } = {}): Disposer {
+  beforeSend(fn: BeforeSend, options: { priority?: number; progress?: boolean } = {}): Disposer {
     this.assertActive()
-    const dispose = this.app.outgoing.add(this.owner, fn, options.priority ?? 0)
+    const dispose = this.app.outgoing.add(this.owner, fn, options.priority ?? 0, options.progress)
     this.controller.signal.addEventListener('abort', dispose, { once: true })
     return () => {
       this.controller.signal.removeEventListener('abort', dispose)

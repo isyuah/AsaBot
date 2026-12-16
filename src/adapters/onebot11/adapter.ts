@@ -25,8 +25,16 @@ import type {
 } from '../../core/event/index.ts'
 import { createSession } from '../../core/event/index.ts'
 import type { Message, Sendable } from '../../core/message/index.ts'
+import { MediaError } from '../../core/message/index.ts'
+import type {
+  MediaMessageResolver,
+  MediaReadOptions,
+  MediaReadSource,
+  MediaSourceStream,
+} from '../../core/message/media.ts'
 import { LruSet } from '../../core/utils/lru.ts'
 import { constantTimeEqual } from '../../core/utils/security.ts'
+import { base64Media, bufferMediaStream, remoteMediaStream } from '../media-source.ts'
 import { OneBotApiImpl, type OneBotOutgoingRequest } from './api.ts'
 import type { OneBotApi, OneBotBot } from './bot.ts'
 import { ApiError, ReceiptLostError } from './errors.ts'
@@ -52,6 +60,8 @@ interface PendingRequest {
   timer: NodeJS.Timeout
   resolve: (value: unknown) => void
   reject: (reason?: unknown) => void
+  signal?: AbortSignal
+  onAbort?: () => void
 }
 
 interface ConnectionOptions {
@@ -124,7 +134,7 @@ function platformId(value: unknown): string {
 export const onebotCapabilities = {
   segments: ['text', 'at', 'face', 'image', 'audio', 'video', 'file', 'reply', 'forward', 'onebot11:*'],
   textStyles: [],
-  actions: [...botActions, 'getAvatarUrl'],
+  actions: [...botActions, 'getAvatarUrl', 'media.read'],
 }
 
 class OneBotBotImpl implements OneBotBot {
@@ -142,16 +152,21 @@ class OneBotBotImpl implements OneBotBot {
     this.connection = connection
     this.selfId = selfId
     this.sendQueue = new SendQueue(options.sendQueue, options.logger, selfId)
-    this.onebot = new OneBotApiImpl(this, (action, params) => this.call(action, params), {
-      assertOnline: () => this.connection.assertOnline(this),
-      prepareOutgoing: (target, message) => this.connection.prepareOutgoing(this, target, message),
-      executeOutgoing: (action, params, execute) =>
-        this.connection.interceptOutgoing(this, action, params, execute),
-      onMessageSent: (input) => {
-        this.sentMessageIds.add(input.messageId)
-        this.connection.emitMessageSent(this, input)
+    this.onebot = new OneBotApiImpl(
+      this,
+      (action, params, signal) =>
+        signal === undefined ? this.call(action, params) : this.call(action, params, signal),
+      {
+        assertOnline: () => this.connection.assertOnline(this),
+        prepareOutgoing: (target, message) => this.connection.prepareOutgoing(this, target, message),
+        executeOutgoing: (action, params, execute) =>
+          this.connection.interceptOutgoing(this, action, params, execute),
+        onMessageSent: (input) => {
+          this.sentMessageIds.add(input.messageId)
+          this.connection.emitMessageSent(this, input)
+        },
       },
-    })
+    )
   }
 
   setConnection(connection: OneBotSession): void {
@@ -192,8 +207,8 @@ class OneBotBotImpl implements OneBotBot {
     return this.onebot.getForwardMsg(id)
   }
 
-  async getMessage(messageId: string): Promise<MessageInfo> {
-    const info = await this.onebot.getMsg(messageId)
+  async getMessage(messageId: string, signal?: AbortSignal): Promise<MessageInfo> {
+    const info = await this.onebot.getMsg(messageId, signal)
     const role = info.sender.role
     return {
       messageId: info.messageId,
@@ -208,6 +223,87 @@ class OneBotBotImpl implements OneBotBot {
         ...(typeof info.sender.card === 'string' ? { card: info.sender.card } : {}),
         ...(role === 'owner' || role === 'admin' || role === 'member' ? { role } : {}),
       },
+    }
+  }
+
+  readonly resolveIncomingMediaMessage: MediaMessageResolver = (messageId, signal) =>
+    this.getMessage(messageId, signal)
+
+  async readIncomingMedia(
+    source: MediaReadSource,
+    options: Required<Pick<MediaReadOptions, 'format' | 'maxBytes' | 'signal'>>,
+  ): Promise<Buffer> {
+    const stream = await this.openIncomingMedia(source, options)
+    const chunks: Buffer[] = []
+    let size = 0
+    try {
+      for await (const chunk of stream.chunks) {
+        options.signal.throwIfAborted()
+        size += chunk.byteLength
+        if (size > options.maxBytes) throw new MediaError('TOO_LARGE')
+        chunks.push(Buffer.from(chunk))
+      }
+      return Buffer.concat(chunks, size)
+    } catch (error) {
+      if (options.signal.aborted) throw options.signal.reason
+      if (error instanceof MediaError) throw error
+      if (error instanceof Error && error.message.includes('大小限制')) throw new MediaError('TOO_LARGE')
+      throw new MediaError('DOWNLOAD_FAILED')
+    } finally {
+      await stream.close()
+    }
+  }
+
+  async openIncomingMedia(
+    source: MediaReadSource,
+    options: Required<Pick<MediaReadOptions, 'format' | 'maxBytes' | 'signal'>>,
+  ): Promise<MediaSourceStream> {
+    if (options.format !== 'original') throw new MediaError('UNSUPPORTED')
+    options.signal.throwIfAborted()
+    const file = source.segment.data.file
+    const url = 'url' in source.segment.data ? source.segment.data.url : undefined
+    if (file.startsWith('base64://'))
+      return bufferMediaStream(this.decodeMedia(file.slice(9), options.maxBytes))
+    if (/^https?:\/\//i.test(file)) return this.openRemoteMedia(file, options)
+    if (typeof url === 'string' && /^https?:\/\//i.test(url)) return this.openRemoteMedia(url, options)
+    if (!file || /[\\/:]/.test(file)) throw new MediaError('UNAVAILABLE')
+    let resolved: unknown
+    try {
+      resolved = await this.call('get_image', { file }, options.signal)
+    } catch (error) {
+      if (options.signal.aborted) throw options.signal.reason
+      if (error instanceof Error && error.name === 'ApiTimeoutError') throw new MediaError('TIMEOUT')
+      throw new MediaError('UNAVAILABLE')
+    }
+    if (resolved === null || typeof resolved !== 'object' || Array.isArray(resolved))
+      throw new MediaError('UNAVAILABLE')
+    const result = resolved as Record<string, unknown>
+    if (typeof result.url === 'string' && /^https?:\/\//i.test(result.url))
+      return this.openRemoteMedia(result.url, options)
+    if (typeof result.file === 'string' && result.file.startsWith('base64://'))
+      return bufferMediaStream(this.decodeMedia(result.file.slice(9), options.maxBytes))
+    throw new MediaError('UNAVAILABLE')
+  }
+
+  private decodeMedia(encoded: string, maxBytes: number): Buffer {
+    try {
+      return base64Media(encoded, maxBytes)
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('大小限制')) throw new MediaError('TOO_LARGE')
+      throw new MediaError('DECODE_FAILED')
+    }
+  }
+
+  private async openRemoteMedia(
+    source: string,
+    options: Required<Pick<MediaReadOptions, 'maxBytes' | 'signal'>>,
+  ): Promise<MediaSourceStream> {
+    try {
+      return await remoteMediaStream(new URL(source), options.signal, options.maxBytes)
+    } catch (error) {
+      if (options.signal.aborted) throw options.signal.reason
+      if (error instanceof Error && error.message.includes('大小限制')) throw new MediaError('TOO_LARGE')
+      throw new MediaError('DOWNLOAD_FAILED')
     }
   }
 
@@ -253,8 +349,8 @@ class OneBotBotImpl implements OneBotBot {
       : undefined
   }
 
-  call(action: string, params?: Record<string, unknown>): Promise<unknown> {
-    return this.connection.requestForBot(this, action, params)
+  call(action: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    return this.connection.requestForBot(this, action, params, signal)
   }
 }
 
@@ -334,10 +430,11 @@ class OneBotSession {
     bot: OneBotBotImpl,
     action: string,
     params?: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     this.assertOnline(bot)
-    if (sendActions.has(action)) return bot.sendQueue.send(() => this.request(action, params))
-    return this.request(action, params)
+    if (sendActions.has(action)) return bot.sendQueue.send(() => this.request(action, params, signal))
+    return this.request(action, params, signal)
   }
 
   prepareOutgoing(bot: OneBotBotImpl, target: MessageTarget, message: Message): Promise<PreparedOutgoing> {
@@ -377,26 +474,52 @@ class OneBotSession {
     return { connection: '正向 WS', url: url.toString() }
   }
 
-  request(action: string, params?: Record<string, unknown>): Promise<unknown> {
+  request(action: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     if (!this.connected || this.socket?.readyState !== WebSocket.OPEN) {
       return Promise.reject(new NotConnectedError())
     }
+    signal?.throwIfAborted()
     const socket = this.socket
     const echo = String(++this.echo)
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(echo)
+        const pending = this.pending.get(echo)
+        if (pending) this.clearPending(echo, pending)
         reject(new ApiTimeoutError(action, this.options.apiTimeout))
       }, this.options.apiTimeout)
-      this.pending.set(echo, { action, timer, resolve, reject })
+      const pending: PendingRequest = {
+        action,
+        timer,
+        resolve,
+        reject,
+        ...(signal === undefined ? {} : { signal }),
+      }
+      if (signal) {
+        pending.onAbort = () => {
+          if (this.pending.get(echo) !== pending) return
+          this.clearPending(echo, pending)
+          reject(signal.reason)
+        }
+        signal.addEventListener('abort', pending.onAbort, { once: true })
+      }
+      this.pending.set(echo, pending)
+      if (signal?.aborted) {
+        pending.onAbort?.()
+        return
+      }
       try {
         socket.send(JSON.stringify({ action, params: params ?? {}, echo }))
       } catch (error) {
-        clearTimeout(timer)
-        this.pending.delete(echo)
+        this.clearPending(echo, pending)
         reject(error)
       }
     })
+  }
+
+  private clearPending(echo: string, pending: PendingRequest): void {
+    clearTimeout(pending.timer)
+    if (pending.signal && pending.onAbort) pending.signal.removeEventListener('abort', pending.onAbort)
+    if (this.pending.get(echo) === pending) this.pending.delete(echo)
   }
 
   emitMessageSent(
@@ -502,8 +625,7 @@ class OneBotSession {
     if (pending === undefined) {
       return
     }
-    this.pending.delete(echo)
-    clearTimeout(pending.timer)
+    this.clearPending(echo, pending)
     if (frame.status === 'failed' || (frame.retcode !== undefined && frame.retcode !== 0)) {
       pending.reject(
         new ApiError(
@@ -595,6 +717,11 @@ class OneBotSession {
         isSuperuser: this.host.isSuperuser({ platform: 'onebot11', selfId: bot.selfId, userId }),
         isBotAdmin: this.host.isBotAdmin({ platform: 'onebot11', selfId: bot.selfId, userId }),
         sentMessageIds: bot.sentMessageIds,
+        mediaReader: {
+          read: (source, options) => bot.readIncomingMedia(source, options),
+          open: (source, options) => bot.openIncomingMedia(source, options),
+        },
+        mediaMessageResolver: bot.resolveIncomingMediaMessage,
       },
       this.host.sessionServices,
     )
@@ -887,8 +1014,7 @@ class OneBotSession {
 
   private rejectPending(): void {
     for (const [echo, pending] of this.pending) {
-      clearTimeout(pending.timer)
-      this.pending.delete(echo)
+      this.clearPending(echo, pending)
       pending.reject(sendActions.has(pending.action) ? new ReceiptLostError() : new NotConnectedError())
     }
   }

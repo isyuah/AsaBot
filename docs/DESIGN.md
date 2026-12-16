@@ -5,7 +5,7 @@
 ## 1. 目标与非目标
 
 **目标**
-- 协议无关的机器人框架。核心层不认识任何具体协议，协议通过适配器接入。首个适配器是 OneBot 11：任何实现了 OneBot 11 的服务（NapCat、Lagrange.OneBot、LLOneBot 等）都能接入，框架不针对某一个实现做绑定。以后接入 Satori、QQ 官方 Bot、Telegram 等协议时，只需新增适配器，不改核心。
+- 协议无关的机器人框架。核心层不认识任何具体协议，协议通过适配器接入。首个适配器是 OneBot 11：任何实现了 OneBot 11 的服务（NapCat、Lagrange.OneBot、LLOneBot 等）都能接入，框架不针对某一个实现做绑定。以后接入 Satori、QQ 官方 Bot 等协议时，只需新增适配器，不改核心。
 - 核心能力完整可靠：事件分发、命令系统、多轮会话、权限、插件（含热重载）、存储、定时任务、错误隔离、优雅退出、多账号。
 - 第二期：反向 WS、发送队列、对外 HTTP API、Web 管理面板、Docker 部署、终端沙盒。
 
@@ -498,6 +498,7 @@ export default definePlugin({
 - `definePlugin` 中的 `name` 是插件的权威名称，同名插件重复出现时，后发现的那个标记为 `failed`。
 - 热重载通过“入口文件路径 → 插件名”的映射定位插件。
 - 插件目录只取每个名称的唯一条目，包含停用和加载失败的插件，不含配置、路径和错误详情；`provides` 表示当前注册的服务。配置表单使用同一个目录解析字符串字段上的 `x-asabot-options: { source: 'plugins', consumes?: string }`；`consumes` 匹配必需或可选依赖，保存时保留插件名和已失效的旧值。
+- 配置表单还支持 `x-asabot-options: { source: 'targets', platform?: string }`：字符串或字符串数组字段渲染为会话目标选择器，选项来自机器人、群组和最近会话；`platform` 可限定平台，未知目标仍可手动输入完整 `platform[:selfId]:type:id`。
 
 **按群开关与黑白名单**（替换 M2 中的默认钩子）
 - 群的标识 `groupKey` 为 `${platform}:${selfId}:group:${groupId}`，隶属于指定机器人。私聊事件不受按群开关影响。带 groupId 的通知事件同样受按群开关约束。
@@ -1459,7 +1460,44 @@ type HttpInit = RequestInit & { timeout?: Duration; proxy?: boolean | string; ma
 - 配置、权限和真实联调步骤见 [FEISHU.md](FEISHU.md)。本轮不增加业务内置插件。
 - Markdown、按钮及 JSON 2.0 原生卡片通过适配器发送；`notice.feishu.card.action` 保留完整表单，并提供 2 秒内一次性的 `respond`。超时后可通过 `feishu.updateCard` 更新；有签名的命令按钮以点击者身份进入现有命令管线，表单值不转换为命令。卡片话题先读本地有界缓存，再通过原消息恢复；查不到目的地时不执行签名命令。
 
+## Telegram 与 Discord
+
+- Telegram 的每条连接为 `getUpdates` 单独维护 HTTP 连接池，避免 HTTP/2 长轮询占用同源 POST 的发送通道。轮询结束、重配置或冲突退出时销毁连接池。普通发送和附件请求沿用默认网络配置。
+- Telegram 在发卡和更新请求发出前登记随机按钮键，收到响应后按消息键保存。请求期间收到的点击由交互管理器在确认原消息 ID 后处理。回调缺少话题字段时使用发卡时的话题，显式返回的话题仍需匹配。
+- Discord 连接时读取当前应用的交互投递方式。配置了外部 HTTP 地址时，连接报告提示，跳过 `/asa` 注册，`session.ui` 使用文字交互。查询失败时记录提示并沿用 Gateway 模式。
+
+- Telegram 的 `channel_post` 和普通消息共用游标与消息转换。频道按群聊目标路由，优先使用 `sender_chat` 标识发帖方，缺少发帖身份时使用频道本身。默认按机器人账号和已发送的复合消息键过滤自身回显。`allowedUpdates` 的可选值、默认订阅清单与插件通知类型由同一份更新定义生成，长轮询显式发送订阅列表。
+- 消息编辑按平台通知分发，只有新消息进入命令和对话处理链。平台通知通过 `notice.telegram` 和 `notice.discord` 分层订阅，适配器入口导出类型守卫，插件按 `platformType` 收窄数据。Discord 按 Gateway 事件解析部分更新和批量删除，服务器级事件保留 `guildId`，频道级事件按频道或线程父频道应用群作用域。
+- 两种驱动各自使用一条出站连接，配置归属 `connections`，通过 `writeOnly` 标记 Bot Token。插件通过 `session.target` 保存平台、账号、聊天和话题，消息 ID 是适配器生成的不透明字符串。业务事件和周期任务使用完整目标，执行时仍受机器人作用域约束。
+- Telegram 使用 Bot API 长轮询。登录时核对 Token 中的账号和 `getMe` 返回的 ID，按连接及账号持久化更新游标。消息键包含聊天 ID，论坛话题使用平台话题 ID 和根消息键。引用附件来自同会话内嵌消息，读取时调用 `getFile`。进度更新编辑原消息，内联按钮通过短键关联交互版本和操作。详见 [Telegram 接入](TELEGRAM.md)。
+- Discord 在启用连接时加载 Gateway SDK，频道映射为群聊，线程保留父频道和线程 ID，私聊按用户寻址。附件使用连接内的临时句柄。斜杠命令先确认，再将第一次同目标回复绑定到该事件的响应，后续进度编辑已发送的消息。组件回调按操作者、会话和交互版本分发。详见 [Discord 接入](DISCORD.md)。
+- Discord 附件句柄中的官方 HTTPS CDN 地址使用默认网络连接，支持虚拟 IP 代理环境下的读取、流式读取和转发。其他来源和插件显式传入的 HTTP(S) 链接使用公网地址校验。下载统一禁止重定向，按连接和请求限制字节数，取消时释放响应流。
+- 标准 `AdapterHost.emit` 返回本次分发完成的 Promise。需要收尾的交互驱动只等待当前事件，避免其他会话的耗时处理拖延回执。普通事件仍可以直接投递，分发异常由宿主统一记录。
+
+## QQ Claw
+
+- `qq_claw` 使用 QQ 机器人开放平台 v2。扫码和手动录入共用 AppID 绑定，`selfId` 使用 AppID，平台用户对象的 ID 单独用于提及和自发消息识别。每条连接独立管理令牌、会话、交互键和媒体句柄。
+- WebSocket 按账号和订阅集合保存会话与序号，心跳丢失或断线后恢复。Webhook 在独立端口校验 AppID、时间戳和 Ed25519 签名。两条路径共享去重、消息转换、交互回执和平台通知。群申请、成员变更和频道撤回另行映射到中立事件。
+- 消息键包含目标类型、目标 ID 与平台消息 ID。原消息的 `msg_id`、事件包的 `event_id` 和界面引用索引彼此独立。会话回复和同一分发目标的分段发送绑定原事件，主动发送由平台按独立配额处理。私聊流式快照复用序列号并递增分片索引，结束后才登记出站历史。
+- `session.media` 通过连接内句柄读取原消息和引用媒体。平台提供 WAV 时优先读取，否则 SILK 解码与微信共用。发送按目标单独上传，分片在合并前全部确认。平台专属接口、权限和消息额度见 [QQ Claw 接入](QQ-CLAW.md)。
+
 ## 已知限制
+
+- QQ 的使用范围取决于开放平台认证、群主授权和接口权限。每条单聊消息可在 60 分钟内回复 4 次，群聊通常 5 次，主动消息另受开关和频控限制。频道和群聊使用最终回复。原生键盘更新发送新消息，旧版按钮在适配器内失效。单聊流式改写已显示的前缀时须先撤回，再开始新消息。微信 ClawBot 的回复与定时推送限对方最近一次消息后 24 小时内。
+
+- Telegram 的 `getUpdates` 和 Webhook 互斥，同一账号只运行一个轮询进程。机器人接收群消息受隐私模式限制，引用读取依赖入站消息携带的原文。轮询游标记录已接收并分发的更新，插件持久化和外部操作在各自的业务事务内完成。
+- Telegram 的成员变更和消息反应依赖管理员身份，入群请求还需要邀请用户权限。原生非匿名投票的个人答案只发给创建投票的机器人。[Bot API Update](https://core.telegram.org/bots/api#update)
+- Discord 默认关闭 Message Content 和 Server Members。读取普通服务器频道正文、订阅成员变更分别要求应用授权与对应连接开关。文字问答需要能接收后续消息，受限频道可使用私聊或在回复中提及机器人。平台交互令牌有时效，长期提醒应保存 `session.target` 主动发送。[Gateway Intents](https://docs.discord.com/developers/events/gateway#gateway-intents)
+
+- 周期任务使用单进程调度和 SQLite 事务。执行提供至少一次语义，业务副作用需要按实例 ID 去重。投递结果未知或仅部分送达时由管理员核对后重试。
+
+- 业务事件在单个 App 内投递，重启后由插件从持久业务记录对账。监听器超时与取消通过 `AbortSignal` 协作，执行外部副作用前应检查信号。
+
+- 交互实例、游标和选票驻留内存。插件重载与进程重启会使旧操作失效。平台不支持编辑时，原卡片可能仍可见，由核心拒绝过期操作。企微表单卡片限三个布尔或单选字段，其他字段走文字问答。
+
+### 跨平台交互组件
+
+`InteractionManager` 负责原生交互和投票的生命周期，`PromptManager` 负责文字问答。分发在中间件后、命令前按完整会话和用户定位等待者，等待时暂停活动计数。原生操作需要匹配实例、平台账号、会话、操作者、动作和版本，收到回执后核实原消息。单人提交在异步校验前占用本页，重填仅开放错误字段。多人投票按实际用户更新选票，串行投递快照，截止时结算一次。调试台的 `POST /api/panel/playground/interaction` 只处理虚拟会话，展示层用选项标识代替业务值。
 
 - **取消是协作式的**：插件代码如果不理会 `signal`，被取消（超时、卸载、退出）后仍会继续执行；框架只是不再等待它，也不会自动发送它的返回值。
 - **热重载的内存代价**：Node 的 ESM 模块缓存无法清除，每次重载都会保留一份旧模块，长时间频繁重载后应重启进程。
@@ -1488,6 +1526,8 @@ type HttpInit = RequestInit & { timeout?: Duration; proxy?: boolean | string; ma
 
 ## 独立连接与适配器注册
 
+适配器可通过 `limitations` 提供面向用户的使用限制，控制台在详情页展示。扫码适配器默认仅允许扫码授权。声明 `setup.optional` 时同时支持手动配置与扫码，手动录入按 schema 处理密钥掩码，续绑时合并扫码返回的授权字段并校验账号，保留原连接的其他配置。
+
 - 根配置使用 `connections: [{ id, name, adapter, enabled, config }]`；`id` 在登录前已存在，每条记录拥有独立驱动、错误、状态变化和重试时间。飞书每个应用一条连接；OneBot 正向和反向分别建连接，反向监听允许多账号接入。根配置的旧 `adapters` 分组格式已移除。
 - 连接状态包括 disabled、connecting、waiting、online、retrying、error、offline；真实驱动通过可选 `AdapterHost.connection.update()` 上报。成功上线会保留最近一次错误及发生时间，便于排查，当前状态单独展示。
 - 反向接入点为 `/connections/<id>/onebot/v11/ws`。连接单独编辑、停用、重连和删除；同协议的其他连接不受影响。
@@ -1498,3 +1538,34 @@ type HttpInit = RequestInit & { timeout?: Duration; proxy?: boolean | string; ma
 - 用户先用项目包管理器安装包，再在 `adapterModules` 中填写 npm 包名（可包含子路径），CLI 从项目工作目录按 Node import 条件解析并在启动时加载。程序化 `createApp` 可通过 options.adapters 注入定义。面板展示来源、schema 和实现能力，本轮不提供适配器市场或热升级。
 - 连接表单从 schema 生成；常见敏感字段及 schema 的 writeOnly 字段掩码返回，保留环境变量引用和 YAML 注释，错误返回也按 schema 脱敏。
 - 插件的机器人应用与群配置接口返回有效配置和字段来源（global、bot、group、default）。`connections` 和 `policies` 实时帧用于失效缓存并重新拉取真实数据，断线重连时统一刷新缓存。
+
+## 入站媒体读取
+
+- `Session.media` 提供 `list({ source?, kind?, signal? })`、`read(refOrSegment, options?)` 和 `open(refOrSegment, options?)`。默认列表来源为当前消息，`reply` 按需解析直接引用，`all` 按正文后引用的顺序组合结果。引用只展开一层，无引用或可读取的引用中没有媒体时返回空数组。
+- `MediaRef` 是会话内不透明引用，保存消息段、来源消息 ID 和附件摘要。`read()` 也接受当前消息中的原段对象，命令 `<image:image>` 解析不复制媒体段。插件创建或复制的段、其他消息或其他 Bot 的引用以 `INVALID_REF` 拒绝。引用原文通过 `getMessage` 恢复时，必须匹配当前私聊/群及话题，否则返回 `UNAVAILABLE`。
+- 默认读取超时为 30 秒、最大单件大小为 20 MiB。`maxBytes` 取调用方和适配器上限的较小值，读取过程逐块统计大小，解密或转换后再次检查。默认输出原格式，只有支持 `media.wav` 的适配器可转换语音。媒体类型优先用文件特征识别，再使用经过校验的 MIME 元数据，无法识别时为 `application/octet-stream`。
+- 并发 `read` 对相同消息、段、格式、大小和超时合并在途操作。每个调用持有独立取消信号，最后一个消费者退出时取消底层请求。每个调用得到独立 Buffer 副本。`open` 每次创建独立读取器，消费者结束迭代、显式关闭、处理器结束或处理器取消时释放流。
+- OneBot 11 接受受限的 Base64 和公网 HTTP(S) 来源，平台文件标识经 `get_image` 解析；本地路径不作为入站下载来源。飞书按消息 ID、资源 key 及资源类型调用媒体下载端点。企业微信按消息句柄读取并解密，句柄有效期 5 分钟。微信 ClawBot 使用连接内媒体句柄，可读取原格式或将 SILK 语音转成 WAV。
+- `BotCapabilities.actions` 用 `media.read` 和 `media.wav` 声明能力。内置适配器通过 `SessionInit.mediaReader` 提供来源读取器，通过可选 `mediaMessageResolver` 提供可取消的引用消息解析。第三方驱动可按平台支持程度实现这两个入口。
+- `MediaError.code` 为 `UNSUPPORTED`、`INVALID_REF`、`EXPIRED`、`UNAVAILABLE`、`TOO_LARGE`、`TIMEOUT`、`DECODE_FAILED` 和 `DOWNLOAD_FAILED`。错误消息不包含来源 URL、令牌或加密密钥。取消沿用原 `AbortSignal.reason`，不包装成下载错误。
+
+## 持久化周期任务
+
+`TaskPlans` 依据插件、处理器和逻辑键维护唯一计划，定义修订号与管理版本分开。规则修改更新修订号，游标推进和管理操作更新版本。`PlanClock` 根据持久化 IANA 时区运行 Croner 11，固定间隔按 UTC 锚点算术定位。默认容差 30 秒，至少间隔 1 秒，单次补跑最多 1000 次。暂停期间跳过，恢复从当前时间往后计算。
+
+按已激活处理器的索引选择最近时刻，每批最多取 32 个到期计划。`BEGIN IMMEDIATE` 内生成独立实例或记录跳过区间并推进游标。自动触发以计划 ID 和时刻唯一，手动请求单独保存 24 小时。`queueLatest` 将待合并时刻记录为队列中的一个有标记实例，后到的时刻替换旧实例并留下取消原因。实例保留定义修订、目标、载荷和策略快照，完成记录仅回写相同修订。任务中心通过 `/api/panel/task-plans` 管理，过期版本返回 409。清理插件数据时一并清理计划及关联历史。
+
+## 插件业务事件
+
+每个 App 持有一个按完整名称索引的 `BusinessEventBus`。`Context.events` 绑定插件名称及当前实例的生命周期信号，只有激活的实例可发布或接收。发布时校验名称归属和纯 JSON 载荷，订阅端用自己的 schema 再次验证，数据深度冻结。自动继承平台事件的目标和操作者，针对完整目标分别校验发布端和订阅端的机器人及群开关。后台无目标时发布应用级事件。
+
+独立订阅并行运行，注销、卸载、超时、调用方中止会取消对应分支。`AsyncLocalStorage` 沿每条分支传递事件父子关系，拒绝祖先同名及超过 16 层的递归。`DispatchTrace.businessEvents` 仅保存事件名称、来源、ID 和有序处理报告。
+
+## 渐进式回复
+
+- `Session.progress(initial?, options?)` 返回绑定到原始会话的 `ProgressHandle`。`update(text)` 替换当前正文快照，`append(delta)` 累加文本，`finish(text?)` 封闭输入并返回最终发送结果，`cancel()` 幂等关闭。`Session.stream(deltas, options?)` 按批消费异步文本并自动完成。默认更新间隔 500 毫秒、总正文上限 1 MiB，受 `signal` 取消，文本与 Markdown 格式显式选择。
+- 状态机一次只允许一个更新等待回执，并合并至多一个最新快照。结束时清除排队定时器，等待在途回执，最终快照覆盖等待中的更新。上游异常、取消和更新失败都会关闭迭代器和平台资源。处理器结束时分发器等待所有未结束句柄清理。每个原事件的调试追踪记录路径、帧数、合并数、首帧耗时和结果状态。
+- 中间快照先经过声明支持渐进式回复的发送钩子。默认钩子不会被跳过。当前目标存在不理解中间阶段的启用钩子时选择普通最终回复，确保最终用户可见内容完整经过现有发送规则。最终交付继续走常规 `prepareOutgoing` 和 Delivery 记录，长消息插件仅在完成阶段拆分，首段使用原生结束通道，其余段沿原目标发送。
+- 企业微信按入站回调的绑定目标在同一流式 ID 下提交文本快照并预留时间发送结束帧；回复窗口失效时结束，不转为主动推送。飞书首帧发送引用原消息并固定目标话题，后续文本或卡片编辑同一消息。微信 ClawBot 按用户合并输入状态持有者，仅最后一个句柄结束时清除状态，最终正文只发送一次。OneBot、虚拟默认能力及无原生更新平台使用最终回复。
+- 初次原生投递前若返回确定的 `DELIVERY_UNSUPPORTED/not_sent`，框架关闭该通道并按常规回复重试。首帧确认、未知结果或任何已显示内容后不更换通道。后续错误保留 `DeliveryError` 的 `not_sent`、`unknown` 或 `partial` 分类。飞书编辑的最终消息历史只记录最后成功正文，企微流最终帧只计一条出站消息，中间更新用于调试操作而不生成重复历史项。
+- `ctx.beforeSend(fn, { progress: true })` 声明钩子理解 `OutgoingMessage.stage` 的 `update` 与 `finish` 阶段。此钩子可以转换快照或拦截更新，接管 Delivery 的结果只用于 `finish`。普通 `beforeSend` 钩子参与最终回退路径。

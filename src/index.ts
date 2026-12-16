@@ -113,11 +113,48 @@ export type {
   PromptOptions,
   RequestEvent,
   Session,
+  SessionInit,
   SessionServices,
 } from './core/event/index.ts'
 export { createSession, stripLeadingMention } from './core/event/index.ts'
+export type {
+  ProgressHandle,
+  ProgressMode,
+  ProgressOptions,
+  ProgressProvider,
+  ProgressTransport,
+} from './core/event/progress.ts'
+export { ProgressClosedError } from './core/event/progress.ts'
 export type { ActorIdentity, BotIdentity } from './core/identity.ts'
 export { actorIdentitySchema, botIdentitySchema, botKey } from './core/identity.ts'
+export type {
+  InteractionCard,
+  InteractionDispatchResult,
+  InteractionInput,
+  InteractionProvider,
+  InteractionRuntime,
+  InteractionStart,
+  InteractionView,
+  SessionUi,
+  UiChoiceOptions,
+  UiFormField,
+  UiFormFields,
+  UiFormOptions,
+  UiFormValue,
+  UiMenuItem,
+  UiMenuOptions,
+  UiMultiSelectOptions,
+  UiOption,
+  UiOptions,
+  UiPage,
+  UiPaginateOptions,
+  UiPollHandle,
+  UiPollOptions,
+  UiPollSnapshot,
+  UiPollVote,
+  UiResult,
+  UiTerminalStatus,
+} from './core/interaction/types.ts'
 export {
   createLogger,
   getRecentLogs,
@@ -129,6 +166,21 @@ export {
 } from './core/logger.ts'
 export type {
   KnownSegment,
+  MediaErrorCode,
+  MediaFormat,
+  MediaKind,
+  MediaListOptions,
+  MediaMessageInfo,
+  MediaMessageResolver,
+  MediaReadOptions,
+  MediaReadResult,
+  MediaReadSource,
+  MediaRef,
+  MediaSession,
+  MediaSourceName,
+  MediaSourceReader,
+  MediaSourceStream,
+  MediaStream,
   Message,
   Segment,
   Sendable,
@@ -137,12 +189,24 @@ export type {
 } from './core/message/index.ts'
 export {
   isSegment,
+  MediaError,
   normalizeSendable,
   plainText,
   seg,
 } from './core/message/index.ts'
 export type { Permission, Rule } from './core/permission.ts'
 export { perm } from './core/permission.ts'
+export {
+  type BusinessEvent,
+  type BusinessEventDefinition,
+  BusinessEventError,
+  type BusinessEventOptions,
+  type BusinessEventReport,
+  type BusinessEventResult,
+  type BusinessEvents,
+  type BusinessSubscriptionOptions,
+  defineBusinessEvent,
+} from './core/plugin/business-event.ts'
 export { Context, type FilteredContext } from './core/plugin/context.ts'
 export type {
   PluginCredentialFilter,
@@ -154,6 +218,15 @@ export type {
 } from './core/plugin/credentials.ts'
 export { definePlugin, type PluginDefinition } from './core/plugin/definition.ts'
 export { PluginManager } from './core/plugin/manager.ts'
+export type {
+  MisfirePolicy,
+  PlanRule,
+  PlanTick,
+  RepeatOptions,
+  SkippedRange,
+  TaskSchedule,
+} from './core/plugin/recurrence.ts'
+export type { PlanAction, PlanHandle, PlanQuery, TaskOccurrence, TaskPlan } from './core/plugin/task-plans.ts'
 export type {
   TaskAttempt,
   TaskHandle,

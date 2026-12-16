@@ -2,6 +2,7 @@ import {
   Button,
   Card,
   CardHeader,
+  CopyButton,
   Dialog,
   EmptyState,
   ErrorState,
@@ -132,6 +133,11 @@ export function AclPage() {
                                 {entry.subject === 'user' ? '用户' : '群'} · {platform}
                               </div>
                             </div>
+                            <CopyButton
+                              value={entry.key}
+                              label="复制 ID"
+                              className="opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                            />
                             <Button
                               variant="danger-ghost"
                               size="icon-sm"

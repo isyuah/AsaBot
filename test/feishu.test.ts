@@ -170,6 +170,161 @@ function commandValue(bot: FeishuBot, command: string): Record<string, unknown> 
 }
 
 describe('Feishu adapter', () => {
+  it('routes an interactive card selection back to the originating Feishu session', async () => {
+    let selected: unknown
+    const plugin = definePlugin({
+      name: 'feishu-ui-test',
+      defaultOnNewBots: true,
+      setup(ctx) {
+        ctx.on('message', async (session) => {
+          if (session.text !== '选择') return
+          selected = await session.ui.select({
+            title: '选择时段',
+            options: [
+              { id: 'am', label: '上午场', value: 9 },
+              { id: 'pm', label: '下午场', value: 14 },
+            ],
+          })
+        })
+      },
+    })
+    const t = await fixture({ plugins: [plugin] })
+    t.app.plugins.setBotEnabled('feishu-ui-test', { platform: 'feishu', selfId: t.bot.selfId }, true)
+    try {
+      await t.transport.receive('im.message.receive_v1', message('选择', { group: false }))
+      const outgoing = await vi.waitFor(() => {
+        const request = t.transport.requests.findLast(
+          ({ method, path }) => method === 'POST' && path === '/im/v1/messages',
+        )
+        if (!request) throw new Error('interactive card has not been sent')
+        return request
+      })
+      const card = JSON.parse(String(outgoing.input?.data?.content))
+      const choice = card.body.elements.find(
+        (element: { tag: string }) =>
+          element.tag === 'button' && JSON.stringify(element).includes('asabotData'),
+      )
+      const value = choice.behaviors[0].value
+      const messageId = `om_${t.transport.requests.indexOf(outgoing) + 1}`
+      await t.transport.receive('card.action.trigger', {
+        ...cardAction({ tag: 'button', value }),
+        context: { open_message_id: messageId, open_chat_id: 'ou_user' },
+      })
+      await t.app.whenIdle()
+      expect(selected).toMatchObject({
+        status: 'submitted',
+        value: value.asabotData === 'am' ? 9 : 14,
+        actor: { platform: 'feishu', selfId: t.bot.selfId, userId: 'ou_user' },
+      })
+    } finally {
+      await t.dispose()
+    }
+  })
+
+  it('submits typed native form values from a Feishu card callback', async () => {
+    let submitted: unknown
+    const plugin = definePlugin({
+      name: 'feishu-form-ui-test',
+      defaultOnNewBots: true,
+      setup(ctx) {
+        ctx.on('message', async (session) => {
+          if (session.text !== 'form') return
+          submitted = await session.ui.form({
+            title: '报名',
+            fields: {
+              name: { type: 'text', label: '姓名', required: true },
+              seats: { type: 'number', label: '人数', min: 1, max: 8, required: true },
+            },
+          })
+        })
+      },
+    })
+    const t = await fixture({ plugins: [plugin] })
+    t.app.plugins.setBotEnabled('feishu-form-ui-test', { platform: 'feishu', selfId: t.bot.selfId }, true)
+    try {
+      await t.transport.receive('im.message.receive_v1', message('form', { group: false }))
+      const request = await vi.waitFor(() => {
+        const result = t.transport.requests.findLast(
+          ({ method, path }) => method === 'POST' && path === '/im/v1/messages',
+        )
+        if (!result) throw new Error('form card has not been sent')
+        return result
+      })
+      const card = JSON.parse(String(request.input?.data?.content))
+      const form = card.body.elements.find((element: { tag: string }) => element.tag === 'form')
+      const submit = form.elements.find((element: { name?: string }) => element.name === 'asabot-submit')
+      const value = submit.behaviors[0].value
+      const messageId = `om_${t.transport.requests.indexOf(request) + 1}`
+      await t.transport.receive('card.action.trigger', {
+        ...cardAction({
+          tag: 'button',
+          name: 'asabot-submit',
+          value,
+          form_value: { name: 'Ada', seats: '3' },
+        }),
+        context: { open_message_id: messageId, open_chat_id: 'ou_user' },
+      })
+      await t.app.whenIdle()
+      expect(submitted).toMatchObject({
+        status: 'submitted',
+        value: { name: 'Ada', seats: 3 },
+        actor: { userId: 'ou_user' },
+      })
+    } finally {
+      await t.dispose()
+    }
+  })
+
+  it('edits one response message and records only the final progress text', async () => {
+    let handled = false
+    let handlerError: unknown
+    const plugin = definePlugin({
+      name: 'feishu-progress-test',
+      defaultOnNewBots: true,
+      setup(ctx) {
+        ctx.on('message', async (session) => {
+          handled = true
+          try {
+            const reply = await session.progress('正在读取', { minInterval: 0 })
+            await reply.update('正在整理')
+            await reply.finish('处理完成')
+          } catch (error) {
+            handlerError = error
+          }
+        })
+      },
+    })
+    const t = await fixture({ plugins: [plugin] })
+    t.app.plugins.setBotEnabled('feishu-progress-test', { platform: 'feishu', selfId: t.bot.selfId }, true)
+    const incoming = message('解析海报', { group: false })
+    let progressTrace: { mode: string; frames: number; outcome: string }[] | undefined
+    const stopTrace = t.app.subscribeDispatch((event) => {
+      if (event.name === 'dispatch.trace' && 'trace' in event)
+        progressTrace = event.trace.progress as typeof progressTrace
+    })
+    try {
+      await t.transport.receive('im.message.receive_v1', incoming)
+      await t.app.whenIdle()
+      expect(handled).toBe(true)
+      expect(handlerError).toBeUndefined()
+      const requests = t.transport.requests
+      const initial = requests.find(
+        ({ method, path }) =>
+          method === 'POST' && path === `/im/v1/messages/${incoming.message.message_id}/reply`,
+      )
+      const edits = requests.filter(
+        ({ method, path }) => method === 'PUT' && path.startsWith('/im/v1/messages/'),
+      )
+      expect(initial, JSON.stringify(requests.map(({ method, path }) => [method, path]))).toBeDefined()
+      expect(edits).toHaveLength(2)
+      expect(JSON.parse(String(edits.at(-1)?.input?.data?.content))).toEqual({ text: '处理完成' })
+      expect(progressTrace).toMatchObject([{ mode: 'edit', frames: 2, outcome: 'finished' }])
+    } finally {
+      stopTrace()
+      await t.dispose()
+    }
+  })
+
   it('manages a known account during a failed restart and restores its policy on reconnection', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'asabot-feishu-account-'))
     const selfId = 'ou_persistent_bot'

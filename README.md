@@ -1,6 +1,6 @@
 # AsaBot
 
-AsaBot 是一个协议无关的 TypeScript 聊天机器人框架，支持 OneBot 11、飞书、企业微信和微信 ClawBot。
+AsaBot 是一个协议无关的 TypeScript 聊天机器人框架，支持 OneBot 11、飞书、企业微信、微信 ClawBot、QQ Claw、Telegram 和 Discord。
 
 [更新记录与升级指南](CHANGELOG.md)
 
@@ -15,6 +15,9 @@ AsaBot 是一个协议无关的 TypeScript 聊天机器人框架，支持 OneBot
 - 飞书企业自建应用：长连接、多账号、私聊、群聊与话题，支持原生媒体、卡片表单、历史、转发和常用群管理。配置与权限见 [飞书接入](docs/FEISHU.md)。
 - 企业微信智能机器人：API 长连接，无需公网回调，支持私聊、群内 @、主动推送、媒体、流式回复和模板卡片。见 [企业微信接入](docs/WECOM.md)。
 - 微信 ClawBot：扫码授权，无需 OpenClaw 或公网回调，支持私聊、媒体和语音接收。操作与能力见 [微信 ClawBot 接入](docs/WEIXIN-CLAWBOT.md)。
+- QQ Claw 使用 QQ 机器人开放平台，可扫码或填写 AppID 和 AppSecret，支持 WebSocket、Webhook、单聊、群聊、频道、原生按钮、媒体和单聊流式回复。[QQ Claw 接入与消息额度](docs/QQ-CLAW.md)
+- Telegram 通过 Bot API 长轮询接收私聊、群聊、论坛话题和频道帖，支持内联按钮、入群审批、成员管理、消息反应和原生投票更新。[Telegram 接入](docs/TELEGRAM.md)
+- Discord 通过 Gateway 接收私信、频道与线程消息，支持斜杠命令、原生组件、消息变更、反应、投票和服务器成员管理。[Discord 接入](docs/DISCORD.md)
 
 ## 快速开始
 
@@ -146,7 +149,7 @@ curl -X POST http://127.0.0.1:5140/api/v1/send \
   "type": "module",
   "keywords": ["asabot-plugin"],
   "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
-  "peerDependencies": { "@asabot/core": "^0.3.0" }
+  "peerDependencies": { "@asabot/core": "^0.4.0" }
 }
 ```
 
@@ -230,6 +233,22 @@ const config = z.object({
 
 省略 `consumes` 会列出所有已发现的插件。必需和可选服务依赖都能匹配。全局、机器人和群组配置保存的都是插件名；所选插件卸载后，原值仍保留并标记为不可用。运行时可以用 `ctx.plugins.get(name)` 判断它是否仍在目录中。
 
+字符串或字符串数组字段也可以显示为会话目标选择器：
+
+```ts
+const config = z.object({
+  target: z.string().meta({
+    title: '通知目标',
+    'x-asabot-options': { source: 'targets' },
+  }),
+  targets: z.array(z.string().meta({
+    'x-asabot-options': { source: 'targets' },
+  })).default([]),
+})
+```
+
+选项来自机器人、群组和最近会话，支持搜索；加 `platform` 可只列出某个平台的目标。选择器仍允许手动输入完整的 `platform[:selfId]:type:id`。
+
 ### 插件凭据
 
 插件可通过 `credentials` 声明用途；每个用途提供稳定的 ID、面板显示标题和可选说明。面板可以按用途生成或导入多个凭据，也可以查看和撤销。框架生成的值是 32 字节随机值的 base64url 编码；导入值和密文都不写入普通日志，插件凭据使用 AES-GCM 加密后存入 SQLite，主密钥保存于 `data/plugin-credentials.key`。备份插件凭据时，必须同时保留这个主密钥；带有凭据密文但缺少密钥或密钥损坏的数据库不能解密凭据，也不能继续添加新凭据。
@@ -306,6 +325,10 @@ React 插件可使用 [`@asabot/panel-ui`](packages/panel-ui/README.md) 复用�
 | `notice.poke` | 发起者 `userId`、`targetId`、`groupId?` |
 | `request.friend` / `request.group.join` / `request.group.invite` | `userId`、`groupId?`、`comment`，可调用 `approve(remark?)` 或 `reject(reason?)` |
 
+Telegram 默认订阅驱动支持的所有更新，`connections[].config.allowedUpdates` 可指定接收范围。Discord 将 `guildMembers` 和 `messageContent` 分开配置，均默认关闭。消息编辑走通知，编辑旧消息中的命令不会再次执行。平台字段可通过 `@asabot/core/telegram` 的 `isTelegramNotice` 和 `@asabot/core/discord` 的 `isDiscordNotice` 收窄。[插件事件](docs/guide/plugin.md)
+
+Discord 应用配置了 **Interactions Endpoint URL** 时，斜杠命令和组件点击由该地址接收。AsaBot 连接时会提示冲突，跳过 `/asa` 注册并将 `session.ui` 切换为文字交互。[Discord 接入](docs/DISCORD.md)
+
 例如，在插件的 `setup` 中欢迎新成员：
 
 ```ts
@@ -374,6 +397,41 @@ await session.send(message) // 不支持按钮时降级为“打开: https://exa
 
 `seg.button('执行', { command: '/help' })` 创建命令按钮，不支持时降级为“执行：发送 /help”。
 
+### 入站媒体
+
+消息中的附件通过 `session.media` 按需枚举和读取，不需要插件解析平台字段。命令图片参数保留原消息中的媒体引用：
+
+```ts
+ctx.command('inspect <image:image>').action(async ({ session, args, signal }) => {
+  const image = await session.media.read(args.image, {
+    maxBytes: 8 * 1024 * 1024,
+    signal,
+  })
+  return `收到 ${image.mediaType} 图片，共 ${image.size} 字节`
+})
+```
+
+`session.media.list({ source: 'message' | 'reply' | 'all', kind })` 返回当前消息或引用消息中的附件引用；默认只枚举当前消息，不会下载。`read(refOrSegment, options)` 返回字节、MIME 类型、文件名和实际大小。引用消息只展开一层，框架会核对其聊天和话题归属。`open(refOrSegment, options)` 返回带 `chunks` 和 `close()` 的读取器，提前结束循环、处理器结束或取消时会关闭资源。OneBot 和飞书可以直接分块下载，企业微信和微信需先完成解密或转码后再交付分块。
+
+缺省总超时为 30 秒、单个附件最多 20 MiB，适配器可设置更低的平台上限。`options` 可传 `signal`、`timeout`、`maxBytes` 和 `format: 'original' | 'wav'`。WAV 转换只在支持该能力的机器人上可用。错误使用 `MediaError.code`，包括 `UNSUPPORTED`、`INVALID_REF`、`EXPIRED`、`UNAVAILABLE`、`TOO_LARGE`、`TIMEOUT`、`DECODE_FAILED` 和 `DOWNLOAD_FAILED`。
+
+### 跨平台交互
+
+`session.ui` 提供 `confirm`、`select`、`multiSelect`、`form`、`paginate`、`carousel`、`menu` 和 `poll`。飞书、企业微信、QQ Claw、Telegram 和 Discord 按控件能力使用原生卡片或组件，OneBot 11、微信及超出平台限制的组件使用文字。调试台默认模拟卡片，打开纯文本开关可检查文字步骤。
+
+单人组件接受 `timeout`、`signal` 和 `allowedUsers`。默认由发起者操作。`status === 'submitted'` 时读取 `value`、`actor` 和 `interactionId`，其他状态有 `cancelled`、`expired`、`replaced`、`invalid`。确认返回 `false` 表示明确否决。选项用 `{ id, label, value }` 定义，平台按 ID 回传，插件获得原始类型的值。多人投票返回可调用 `snapshot()` 和 `close()` 的句柄，`await handle.result` 得到最终计票。
+
+### 渐进式回复
+
+```ts
+const reply = await session.progress('正在处理…', { signal })
+await reply.update('已读取输入，正在生成结果…')
+await reply.append('补充的增量')
+await reply.finish('完整的最终正文')
+```
+
+`session.progress()` 提供可更新的回复句柄，`session.stream(deltas, options?)` 消费 `AsyncIterable<string>` 并自动完成。`update()` 替换当前状态，`append()` 追加正文，`finish(text?)` 返回最终 `SendResult`。`mode` 表示实际路径，取 `stream`、`edit`、`typing` 或 `final`。缺省每 500 毫秒至多更新一次，累计正文最多 1 MiB。企业微信和 QQ Claw 单聊使用原生流式回复，飞书、Telegram 和 Discord 编辑已发消息，微信 ClawBot 显示输入状态，其他场景最终投递一次完整正文。处理器结束、取消或插件卸载会关闭活动回复。
+
 ### 主动发送
 
 `Target` 包含 `platform`、`type`、`id` 和可选的 `selfId`、`thread`。`session.target` 是当前会话的完整地址；要让后台任务发回飞书原话题，可以保存这个对象再交给 `ctx.send`。`formatTarget` 与 `parseTarget` 可在对象和字符串之间转换，普通会话格式为 `platform[:selfId]:type:id`，话题格式见 [飞书接入](docs/FEISHU.md#话题)。`targetSchema` 可用于插件配置。
@@ -417,7 +475,17 @@ ctx.interceptApi(async (call, next) => {
 }, { priority: 10 })
 ```
 
+### 插件间业务事件
+
+从 `@asabot/core` 导入 `defineBusinessEvent` 和 `z`。用 `defineBusinessEvent('signup.completed.v1', z.object({ seats: z.number().int().positive() }))` 声明契约。`signup` 插件调用 `await ctx.events.emit(completed, { seats: 2 })`，其他插件通过 `ctx.events.on(completed, (event, signal) => …)` 订阅。返回的注销函数可重复调用。`report.results` 按注册顺序列出各订阅插件、耗时和状态。
+
+消息处理期间自动继承操作者和会话。后台发布可传第三个参数 `{ target }`，目标需包含机器人账号。订阅可选 `{ scope: 'target' | 'global' | 'all', timeout: '5s' }`，默认接收两种作用域。事件数据使用只读 JSON，字段与两端 schema 必须一致。
+
 ### 存储与定时任务
+
+`ctx.task` 返回的句柄也支持周期计划。`job.repeat(payload, { key, target: session.target, schedule: { cron: '0 8 * * *', timezone: 'Asia/Shanghai' } })` 返回计划 ID。固定间隔使用 `{ every: '2h', anchor: Date.now() }`。同一插件、任务名和逻辑键重复登记同一份定义会保留原进度。`startAt` 包含起点，`endAt` 排除终点。
+
+`getPlan(key)`、`listPlans(query)` 和 `preview(options, count)` 可查询计划和预览时刻。`pause(key)` 暂停生成，`resume(key)` 从当前时间恢复，`skipNext(key)` 跳过下一次。`runNow(key, requestId)` 创建独立手动实例，同一请求 ID 去重 24 小时。`removePlan(key)` 取消排队中的实例并移除计划。控制台「任务中心 → 周期计划」可查看执行记录和跳过原因。
 
 `ctx.store.set('key', value, { ttl: '1h' })` 保存可 JSON 序列化的值，`ctx.store.get<T>('key')` 读取，另有 `delete(key)` 和 `keys(prefix?)`。每个插件有独立命名空间。
 

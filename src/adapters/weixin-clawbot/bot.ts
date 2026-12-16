@@ -5,7 +5,15 @@ import type { Bot, BotCapabilities, SendResult } from '../../core/bot.ts'
 import { DeliveryAttempt, type DeliveryCode, DeliveryError } from '../../core/delivery.ts'
 import { dispatchContext } from '../../core/dispatch/trace.ts'
 import { NotConnectedError, UnsupportedError } from '../../core/errors.ts'
-import { isSegment, normalizeSendable, type Segment, type Sendable, seg } from '../../core/message/index.ts'
+import {
+  isSegment,
+  MediaError,
+  normalizeSendable,
+  type Segment,
+  type Sendable,
+  seg,
+} from '../../core/message/index.ts'
+import type { MediaReadOptions, MediaReadSource } from '../../core/message/media.ts'
 import { WeixinMedia } from './media.ts'
 import { WeixinMessages } from './message.ts'
 import { errorSchema, IlinkError, type IlinkRequest, platform, sentSchema, typingSchema } from './protocol.ts'
@@ -13,7 +21,15 @@ import { errorSchema, IlinkError, type IlinkRequest, platform, sentSchema, typin
 export const weixinCapabilities: BotCapabilities = {
   segments: ['text', 'image', 'video', 'file'],
   textStyles: [],
-  actions: ['sendPrivate', 'getSelf', 'weixin-clawbot.downloadMedia', 'weixin-clawbot.setTyping'],
+  actions: [
+    'sendPrivate',
+    'getSelf',
+    'weixin-clawbot.downloadMedia',
+    'weixin-clawbot.setTyping',
+    'progress.typing',
+    'media.read',
+    'media.wav',
+  ],
 }
 
 const maxText = 4000
@@ -62,6 +78,8 @@ export class WeixinBot implements Bot {
   readonly #store: ConnectionStore
   readonly #media: WeixinMedia
   readonly #messages: WeixinMessages
+  readonly #typing = new Map<string, { count: number; ready: Promise<void> }>()
+  readonly #progressProvider: import('../../core/event/progress.ts').ProgressProvider
   readonly #tickets = new Map<string, { ticket: string; expiresAt: number; context: string }>()
 
   constructor(
@@ -77,17 +95,72 @@ export class WeixinBot implements Bot {
     this.#request = request
     this.#media = new WeixinMedia(signal)
     this.#messages = new WeixinMessages(this.#media)
+    this.#progressProvider = {
+      host,
+      signal,
+      open: async ({ userId }, options) => {
+        options.signal?.throwIfAborted()
+        let entry = this.#typing.get(userId)
+        if (!entry) {
+          entry = { count: 0, ready: this.weixin.setTyping(userId) }
+          this.#typing.set(userId, entry)
+        }
+        const lease = entry
+        lease.count++
+        let released = false
+        const release = async () => {
+          if (released) return
+          released = true
+          if (--lease.count > 0) return
+          this.#typing.delete(userId)
+          if (!signal.aborted)
+            await this.weixin
+              .setTyping(userId, false)
+              .catch((err: unknown) => host.logger.warn({ err, userId }, '微信输入状态清理失败'))
+        }
+        try {
+          await lease.ready
+        } catch (err) {
+          lease.count--
+          if (lease.count === 0 && this.#typing.get(userId) === lease) this.#typing.delete(userId)
+          options.signal?.throwIfAborted()
+          host.logger.debug({ err, userId }, '微信输入状态不可用')
+          return undefined
+        }
+        if (options.signal?.aborted) {
+          await release()
+          options.signal.throwIfAborted()
+        }
+        return {
+          mode: 'typing',
+          cancel: release,
+        }
+      },
+    }
+  }
+
+  get progressProvider() {
+    return this.#progressProvider
   }
 
   readonly weixin = {
     downloadMedia: async (file: string, format: 'original' | 'wav' = 'original'): Promise<Buffer> => {
-      const result = await this.#host.invokeApi(
-        { bot: this, method: 'weixin-clawbot.downloadMedia', args: [file, format] },
-        async (args) => {
-          const [handle, output] = downloadArgs.parse(args)
-          return this.#media.download(handle, output)
-        },
-      )
+      let result: unknown
+      try {
+        result = await this.#host.invokeApi(
+          { bot: this, method: 'weixin-clawbot.downloadMedia', args: [file, format] },
+          async (args) => {
+            const [handle, output] = downloadArgs.parse(args)
+            return this.#media.download(handle, output)
+          },
+        )
+      } catch (error) {
+        if (!(error instanceof MediaError)) throw error
+        if (error.code === 'EXPIRED') throw new Error('微信媒体已过期或不属于此机器人')
+        if (error.code === 'UNSUPPORTED') throw new Error('只有 SILK 语音可转换为 WAV')
+        if (error.code === 'TIMEOUT') throw new Error('微信媒体下载已取消或超时')
+        throw new Error('微信媒体下载、解密或转码失败')
+      }
       if (!Buffer.isBuffer(result)) throw new TypeError('媒体下载必须返回 Buffer')
       return result
     },
@@ -104,6 +177,26 @@ export class WeixinBot implements Bot {
 
   incoming(...args: Parameters<WeixinMessages['incoming']>) {
     return this.#messages.incoming(...args)
+  }
+
+  async readIncomingMedia(
+    source: MediaReadSource,
+    options: Required<Pick<MediaReadOptions, 'format' | 'maxBytes' | 'signal'>>,
+  ): Promise<Buffer> {
+    const handle = source.segment.data.file
+    const result = await this.#host.invokeApi(
+      {
+        bot: this,
+        method: 'weixin-clawbot.downloadMedia',
+        args: [handle, options.format],
+      },
+      async (args) => {
+        const [value, format] = downloadArgs.parse(args)
+        return this.#media.download(value, format, options.signal, options.maxBytes)
+      },
+    )
+    if (!Buffer.isBuffer(result)) throw new TypeError('媒体下载必须返回 Buffer')
+    return result
   }
 
   get status(): Bot['status'] {

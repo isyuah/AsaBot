@@ -2,7 +2,6 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { Logger } from 'pino'
-import type { DispatchEvent } from '../dispatch/types.ts'
 import { parseDuration } from '../utils/duration.ts'
 import { CredentialStore } from './credentials.ts'
 
@@ -89,6 +88,36 @@ const coreMigrations: Migration[] = [
    );
    CREATE INDEX plugin_credentials_purpose ON plugin_credentials(plugin, purpose, retired);`,
   'ALTER TABLE bot_accounts ADD COLUMN alias TEXT;',
+  `CREATE TABLE task_plans (
+    id TEXT PRIMARY KEY, plugin TEXT NOT NULL, name TEXT NOT NULL, key TEXT NOT NULL,
+    revision INTEGER NOT NULL, version INTEGER NOT NULL, rule TEXT NOT NULL, payload TEXT NOT NULL,
+    policy TEXT NOT NULL, state TEXT NOT NULL, next_at INTEGER, last_at INTEGER,
+    last_result TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+    UNIQUE(plugin,name,key)
+  );
+  CREATE INDEX task_plans_due ON task_plans(state,next_at);
+  CREATE INDEX task_plans_handler ON task_plans(plugin,name,state,next_at);
+  CREATE TABLE task_plan_requests (
+    plan_id TEXT NOT NULL, request_id TEXT NOT NULL, plugin TEXT NOT NULL, task_id TEXT NOT NULL,
+    expires_at INTEGER NOT NULL, PRIMARY KEY(plan_id,request_id)
+  );
+  CREATE INDEX task_requests_expiry ON task_plan_requests(expires_at);
+  CREATE TABLE task_plan_skips (
+    plan_id TEXT NOT NULL, plugin TEXT NOT NULL, from_at INTEGER NOT NULL, through_at INTEGER NOT NULL,
+    reason TEXT NOT NULL, created_at INTEGER NOT NULL
+  );
+  CREATE INDEX task_skips_history ON task_plan_skips(plan_id,created_at DESC);
+  CREATE INDEX task_skips_age ON task_plan_skips(created_at);
+  ALTER TABLE tasks ADD COLUMN plan_id TEXT;
+  ALTER TABLE tasks ADD COLUMN plan_revision INTEGER;
+  ALTER TABLE tasks ADD COLUMN trigger TEXT;
+  ALTER TABLE tasks ADD COLUMN scheduled_at INTEGER;
+  ALTER TABLE tasks ADD COLUMN occurrence TEXT;
+  ALTER TABLE tasks ADD COLUMN parallelism INTEGER;
+  ALTER TABLE tasks ADD COLUMN queued_latest INTEGER NOT NULL DEFAULT 0;
+  CREATE UNIQUE INDEX tasks_plan_auto ON tasks(plan_id,scheduled_at) WHERE trigger='automatic';
+  CREATE INDEX tasks_plan_state ON tasks(plan_id,state,created_at);
+  CREATE INDEX tasks_handler_due ON tasks(plugin,name,next_run_at,created_at) WHERE state IN ('pending','retry_wait');`,
 ]
 
 /** SQLite 存储及插件状态、迁移和访问控制管理器。 */
@@ -344,6 +373,9 @@ export class Storage {
         'plugin_bot_policy',
         'plugin_credentials',
         'task_attempts',
+        'task_plan_requests',
+        'task_plan_skips',
+        'task_plans',
         'tasks',
       ]) {
         db.prepare(`DELETE FROM ${table} WHERE plugin = ?`).run(owner)
@@ -366,7 +398,7 @@ export class Storage {
     }
   }
 
-  allows(event: DispatchEvent): boolean {
+  allows(event: { platform: string; userId?: string; groupId?: string }): boolean {
     const userId = 'userId' in event ? event.userId : undefined
     const groupId = 'groupId' in event ? event.groupId : undefined
     const userKey = userId === undefined ? undefined : `${event.platform}:${userId}`

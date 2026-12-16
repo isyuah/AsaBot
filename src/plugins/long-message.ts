@@ -106,7 +106,8 @@ export default definePlugin({
     const render = ctx.injectOptional('render') as Renderer | undefined
     const signal = ctx.signal
     ctx.beforeSend(
-      async ({ bot, target, message, sendFirst, sendPart }) => {
+      async ({ bot, target, message, sendFirst, sendPart, stage, finishProgress, signal: caller }) => {
+        if (stage === 'update') return
         if (message.some((segment) => !['text', 'at', 'face', 'reply', 'markdown'].includes(segment.type)))
           return
         const config = ctx.configFor({
@@ -115,7 +116,13 @@ export default definePlugin({
           ...(target.type === 'group' ? { groupId: target.id } : {}),
         })
         const imageMarkdown = async (parts: Message): Promise<Message> => {
-          if (!config.markdownAsImage || !render || supports(bot, 'markdown') || !supports(bot, 'image'))
+          if (
+            stage ||
+            !config.markdownAsImage ||
+            !render ||
+            supports(bot, 'markdown') ||
+            !supports(bot, 'image')
+          )
             return parts
           return Promise.all(
             parts.map(async (part) =>
@@ -124,7 +131,7 @@ export default definePlugin({
           )
         }
         if (message.map(textOf).join('').length <= config.threshold) return imageMarkdown(message)
-        if (config.strategy === 'image' && render && supports(bot, 'image')) {
+        if (!stage && config.strategy === 'image' && render && supports(bot, 'image')) {
           const text = renderText(message)
           const image = message.some((segment) => isSegment(segment, 'markdown'))
             ? await render.markdown(text)
@@ -148,16 +155,16 @@ export default definePlugin({
           deliver: () =>
             attempt.run(async () => {
               const first = await imageMarkdown(chunks[0] as Message)
+              const deliverFirst = finishProgress ?? sendFirst ?? sendPart
               let sent = attempt.confirm(
-                await (sendFirst
-                  ? sendFirst(first)
-                  : sendPart
-                    ? sendPart(first)
-                    : sendTo(bot, target, first)),
+                await (deliverFirst ? deliverFirst(first) : sendTo(bot, target, first)),
               )
               let destination = { ...target, thread: target.thread ?? sent.thread }
               for (const chunk of chunks.slice(1)) {
-                if (config.splitInterval) await delay(config.splitInterval, undefined, { signal })
+                if (config.splitInterval)
+                  await delay(config.splitInterval, undefined, {
+                    signal: caller ? AbortSignal.any([signal, caller]) : signal,
+                  })
                 const part = await imageMarkdown(chunk)
                 sent = attempt.confirm(await (sendPart ? sendPart(part) : sendTo(bot, destination, part)))
                 if (!destination.thread && sent.thread) destination = { ...destination, thread: sent.thread }
@@ -166,7 +173,7 @@ export default definePlugin({
             }),
         }
       },
-      { priority: -100 },
+      { priority: -100, progress: true },
     )
   },
 })

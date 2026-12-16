@@ -347,6 +347,98 @@ export interface PlaygroundResult {
   actions: { action: string; params: Record<string, unknown> }[]
   traces: DispatchTrace[]
   logs: LogRecord[]
+  interaction?: PlaygroundInteractionState
+}
+
+export interface PlaygroundInteractionOption {
+  id: string
+  label: string
+}
+
+export type PlaygroundInteractionView =
+  | { kind: 'confirm'; title: string; prompt?: string }
+  | { kind: 'select'; title: string; prompt?: string; options: PlaygroundInteractionOption[] }
+  | {
+      kind: 'multiSelect'
+      title: string
+      prompt?: string
+      options: PlaygroundInteractionOption[]
+      min: number
+      max: number
+    }
+  | {
+      kind: 'form'
+      title: string
+      description?: string
+      fields: {
+        name: string
+        label: string
+        type: 'text' | 'number' | 'boolean' | 'select' | 'multiSelect'
+        required: boolean
+        defaultValue?: unknown
+        placeholder?: string
+        multiline?: boolean
+        min?: number
+        max?: number
+        options?: { id: string; label: string; value: unknown }[]
+        disabled?: boolean
+        displayValue?: string
+        error?: string
+      }[]
+    }
+  | {
+      kind: 'paginate'
+      title: string
+      prompt?: string
+      options: PlaygroundInteractionOption[]
+      hasPrevious: boolean
+      hasNext: boolean
+      page: number
+    }
+  | {
+      kind: 'menu'
+      title: string
+      path: string[]
+      items: (PlaygroundInteractionOption & { children?: PlaygroundInteractionOption[] })[]
+    }
+  | {
+      kind: 'poll'
+      title: string
+      prompt?: string
+      options: PlaygroundInteractionOption[]
+      multiple: boolean
+      snapshot: {
+        interactionId: string
+        code: string
+        counts: { id: string; label: string; count: number }[]
+        closed: boolean
+        endsAt: number
+      }
+    }
+
+export interface PlaygroundInteractionCard {
+  endsAt?: number
+  id: string
+  version: number
+  view: PlaygroundInteractionView
+  actions: { id: string; label: string }[]
+  closed?: boolean
+}
+
+export interface PlaygroundInteractionState {
+  handled: boolean
+  card: PlaygroundInteractionCard
+  group: string | null
+  creator: string
+}
+
+export interface PlaygroundInteractionRequest {
+  version: number
+  interactionId: string
+  action: string
+  data?: unknown
+  user: PlaygroundUser
+  group: string | null
 }
 
 export interface LiveMessage {
@@ -387,7 +479,42 @@ export type TaskState =
   | 'succeeded'
   | 'failed'
   | 'cancelled'
+export type PlanAction = 'pause' | 'resume' | 'skipNext' | 'runNow' | 'removePlan'
+export interface TaskPlan {
+  id: string
+  plugin: string
+  name: string
+  key: string
+  version: number
+  revision: number
+  schedule: { cron: string; timezone: string } | { every: number; anchor: number }
+  state: 'active' | 'paused' | 'completed'
+  nextAt?: number
+  lastResult?: { taskId: string; state: TaskState; time: number }
+  blockedReason?: string
+  overlap: 'skip' | 'queueLatest' | 'parallel'
+  maxConcurrent: number
+  misfire: { mode: 'skip' | 'latest' | 'catchUp'; limit: number; maxAge?: number }
+  target?: Target
+  startAt?: number
+  endAt?: number
+  tolerance: number
+}
+export interface TaskPlanDetail extends TaskPlan {
+  preview: number[]
+  skips: { from: number; through: number; reason: string }[]
+}
 export interface TaskRecord {
+  occurrence?: {
+    planId: string
+    planKey: string
+    revision: number
+    trigger: 'automatic' | 'manual'
+    scheduledAt: number
+    occurrenceId: string
+    from?: number
+    through?: number
+  }
   id: string
   plugin: string
   name: string
@@ -448,11 +575,12 @@ export interface AdapterView {
   name: string
   version: string
   description: string
+  limitations?: string[]
   source: string
   connectionTypes: string[]
   capabilities: BotCapabilities
   configSchema: JsonSchema
-  setup?: { kind: 'qr' }
+  setup?: { kind: 'qr'; optional?: boolean }
 }
 export type ConnectionSetup = { id: string; expiresAt: number } & (
   | { status: 'starting' | 'scanned' | 'expired' | 'already-bound' }

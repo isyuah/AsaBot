@@ -76,11 +76,12 @@ export class Connections {
       } = definition
       return {
         ...metadata,
-        ...(setup && { setup: { kind: setup.kind } }),
+        ...(setup && { setup: { kind: setup.kind, optional: setup.optional } }),
         source,
-        configSchema: setup
-          ? { type: 'object' }
-          : z.toJSONSchema(configSchema, { io: 'input', unrepresentable: 'any' }),
+        configSchema:
+          setup && !setup.optional
+            ? { type: 'object' }
+            : z.toJSONSchema(configSchema, { io: 'input', unrepresentable: 'any' }),
       }
     })
   }
@@ -298,7 +299,7 @@ export class Connections {
                 ? 'waiting'
                 : 'offline',
           })
-        app.emit(event)
+        return app.emit(event)
       },
       registerBot: (bot) => {
         if (!current()) return
@@ -337,6 +338,8 @@ export class Connections {
       isSuperuser: (actor) => app.isSuperuser(actor),
       isBotAdmin: (actor) => app.isBotAdmin(actor),
       prepareOutgoing: (input) => app.prepareOutgoing(input),
+      canProgressOutgoing: (input) => app.canProgressOutgoing(input),
+      interaction: (input) => app.interaction(input),
       invokeApi: (call, execute) => app.invokeApi(call, execute),
     }
     try {
