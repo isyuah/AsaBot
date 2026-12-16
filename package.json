@@ -1,7 +1,7 @@
 {
   "name": "@asabot/core",
   "version": "0.3.0",
-  "description": "协议无关的 TypeScript 聊天机器人框架，内置 Web 面板、任务中心及 OneBot 11、飞书、企业微信、微信 ClawBot、Telegram、Discord 适配器",
+  "description": "协议无关的 TypeScript 聊天机器人框架，内置 Web 面板、任务中心及 OneBot 11、飞书、企业微信、微信 ClawBot、QQ Claw、Telegram、Discord 适配器",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -15,6 +15,7 @@
     ".": "./src/index.ts",
     "./testing": "./src/testing/index.ts",
     "./discord": "./src/adapters/discord/index.ts",
+    "./qq-claw": "./src/adapters/qq-claw/index.ts",
     "./telegram": "./src/adapters/telegram/index.ts",
     "./feishu": "./src/adapters/feishu/index.ts",
     "./onebot11": "./src/adapters/onebot11/index.ts",
@@ -39,6 +40,10 @@
       "./discord": {
         "types": "./dist/adapters/discord/index.d.ts",
         "default": "./dist/adapters/discord/index.js"
+      },
+      "./qq-claw": {
+        "types": "./dist/adapters/qq-claw/index.d.ts",
+        "default": "./dist/adapters/qq-claw/index.js"
       },
       "./telegram": {
         "types": "./dist/adapters/telegram/index.d.ts",
@@ -77,6 +82,7 @@
     "docs/DEPLOY.md",
     "docs/DISCORD.md",
     "docs/TELEGRAM.md",
+    "docs/QQ-CLAW.md",
     "docs/FEISHU.md",
     "docs/WECOM.md",
     "docs/WEIXIN-CLAWBOT.md",
@@ -96,6 +102,7 @@
   "dependencies": {
     "@hono/node-server": "^2.1.6",
     "@larksuiteoapi/node-sdk": "^1.76.0",
+    "@tencent-connect/qqbot-connector": "^1.2.0",
     "@wecom/aibot-node-sdk": "1.0.7",
     "croner": "^11.0.0",
     "discord.js": "^14.28.1",

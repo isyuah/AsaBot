@@ -77,6 +77,15 @@ connections:
   #     botId: ${WECOM_BOT_ID}
   #     secret: ${WECOM_BOT_SECRET}
   #     botName: 研发助手
+  # - id: qq-main
+  #   name: QQ Claw
+  #   adapter: qq_claw
+  #   enabled: true
+  #   config:
+  #     appId: "${QQ_CLAW_APP_ID}"
+  #     appSecret: ${QQ_CLAW_APP_SECRET}
+  #     transport: websocket
+  #     intents: [groupAndC2C, interactions]
   # - id: telegram-main
   #   name: Telegram 主机器人
   #   adapter: telegram

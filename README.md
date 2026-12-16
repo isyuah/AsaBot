@@ -1,6 +1,6 @@
 # AsaBot
 
-AsaBot 是一个协议无关的 TypeScript 聊天机器人框架，支持 OneBot 11、飞书、企业微信、微信 ClawBot、Telegram 和 Discord。
+AsaBot 是一个协议无关的 TypeScript 聊天机器人框架，支持 OneBot 11、飞书、企业微信、微信 ClawBot、QQ Claw、Telegram 和 Discord。
 
 [更新记录与升级指南](CHANGELOG.md)
 
@@ -15,6 +15,7 @@ AsaBot 是一个协议无关的 TypeScript 聊天机器人框架，支持 OneBot
 - 飞书企业自建应用：长连接、多账号、私聊、群聊与话题，支持原生媒体、卡片表单、历史、转发和常用群管理。配置与权限见 [飞书接入](docs/FEISHU.md)。
 - 企业微信智能机器人：API 长连接，无需公网回调，支持私聊、群内 @、主动推送、媒体、流式回复和模板卡片。见 [企业微信接入](docs/WECOM.md)。
 - 微信 ClawBot：扫码授权，无需 OpenClaw 或公网回调，支持私聊、媒体和语音接收。操作与能力见 [微信 ClawBot 接入](docs/WEIXIN-CLAWBOT.md)。
+- QQ Claw 使用 QQ 机器人开放平台，可扫码或填写 AppID 和 AppSecret，支持 WebSocket、Webhook、单聊、群聊、频道、原生按钮、媒体和单聊流式回复。[QQ Claw 接入与消息额度](docs/QQ-CLAW.md)
 - Telegram 通过 Bot API 长轮询接收私聊、群聊、论坛话题和频道帖，支持内联按钮、入群审批、成员管理、消息反应和原生投票更新。[Telegram 接入](docs/TELEGRAM.md)
 - Discord 通过 Gateway 接收私信、频道与线程消息，支持斜杠命令、原生组件、消息变更、反应、投票和服务器成员管理。[Discord 接入](docs/DISCORD.md)
 
@@ -416,7 +417,7 @@ ctx.command('inspect <image:image>').action(async ({ session, args, signal }) =>
 
 ### 跨平台交互
 
-`session.ui` 提供 `confirm`、`select`、`multiSelect`、`form`、`paginate`、`carousel`、`menu` 和 `poll`。飞书、企业微信、Telegram 和 Discord 按控件能力使用原生卡片或组件，OneBot 11、微信及超出平台限制的组件使用文字。调试台默认模拟卡片，打开纯文本开关可检查文字步骤。
+`session.ui` 提供 `confirm`、`select`、`multiSelect`、`form`、`paginate`、`carousel`、`menu` 和 `poll`。飞书、企业微信、QQ Claw、Telegram 和 Discord 按控件能力使用原生卡片或组件，OneBot 11、微信及超出平台限制的组件使用文字。调试台默认模拟卡片，打开纯文本开关可检查文字步骤。
 
 单人组件接受 `timeout`、`signal` 和 `allowedUsers`。默认由发起者操作。`status === 'submitted'` 时读取 `value`、`actor` 和 `interactionId`，其他状态有 `cancelled`、`expired`、`replaced`、`invalid`。确认返回 `false` 表示明确否决。选项用 `{ id, label, value }` 定义，平台按 ID 回传，插件获得原始类型的值。多人投票返回可调用 `snapshot()` 和 `close()` 的句柄，`await handle.result` 得到最终计票。
 
@@ -429,7 +430,7 @@ await reply.append('补充的增量')
 await reply.finish('完整的最终正文')
 ```
 
-`session.progress()` 提供可更新的回复句柄，`session.stream(deltas, options?)` 消费 `AsyncIterable<string>` 并自动完成。`update()` 替换当前状态，`append()` 追加正文，`finish(text?)` 返回最终 `SendResult`。`mode` 表示实际路径，取 `stream`、`edit`、`typing` 或 `final`。缺省每 500 毫秒至多更新一次，累计正文最多 1 MiB。企业微信使用原生流式回复，飞书、Telegram 和 Discord 编辑已发消息，微信 ClawBot 显示输入状态，其他场景最终投递一次完整正文。处理器结束、取消或插件卸载会关闭活动回复。
+`session.progress()` 提供可更新的回复句柄，`session.stream(deltas, options?)` 消费 `AsyncIterable<string>` 并自动完成。`update()` 替换当前状态，`append()` 追加正文，`finish(text?)` 返回最终 `SendResult`。`mode` 表示实际路径，取 `stream`、`edit`、`typing` 或 `final`。缺省每 500 毫秒至多更新一次，累计正文最多 1 MiB。企业微信和 QQ Claw 单聊使用原生流式回复，飞书、Telegram 和 Discord 编辑已发消息，微信 ClawBot 显示输入状态，其他场景最终投递一次完整正文。处理器结束、取消或插件卸载会关闭活动回复。
 
 ### 主动发送
 

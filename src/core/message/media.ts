@@ -192,7 +192,7 @@ function safeMediaType(value: string | undefined): string | undefined {
   return value && /^[\w!#$&^_.+-]+\/[\w!#$&^_.+-]+$/.test(value) ? value.toLowerCase() : undefined
 }
 
-function detectMediaType(bytes: Buffer, declared: string | undefined): string {
+export function detectMediaType(bytes: Buffer, declared: string | undefined): string {
   if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')))
     return 'image/png'
   if (bytes.length >= 3 && bytes.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'))) return 'image/jpeg'

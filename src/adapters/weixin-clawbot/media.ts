@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { z } from 'zod'
 import { MediaError, seg } from '../../core/message/index.ts'
-import { base64Media, download, localMedia, mediaName, remoteMedia } from '../media-source.ts'
+import { base64Media, download, localMedia, mediaName, remoteMedia, silkToWav } from '../media-source.ts'
 import { type cdnSchema, type IlinkRequest, uploadSchema } from './protocol.ts'
 
 type CdnMedia = z.output<typeof cdnSchema>
@@ -65,30 +65,6 @@ function decodeKey(imageKey: string | undefined, mediaKey: string | undefined): 
   throw new Error('媒体加密密钥长度不正确')
 }
 
-async function toWav(bytes: Buffer): Promise<Buffer> {
-  const { decode, getDuration, isSilk } = await import('silk-wasm')
-  if (bytes.length > 1024 * 1024 || !isSilk(bytes) || getDuration(bytes) > 5 * 60_000)
-    throw new Error('不是可转换的 SILK 语音')
-  const rate = 24_000
-  const { data } = await decode(bytes, rate)
-  if (!data.length || data.length > maxMedia - 44) throw new Error('语音解码结果超出范围')
-  const wav = Buffer.alloc(44 + data.length)
-  wav.write('RIFF')
-  wav.writeUInt32LE(wav.length - 8, 4)
-  wav.write('WAVEfmt ', 8)
-  wav.writeUInt32LE(16, 16)
-  wav.writeUInt16LE(1, 20)
-  wav.writeUInt16LE(1, 22)
-  wav.writeUInt32LE(rate, 24)
-  wav.writeUInt32LE(rate * 2, 28)
-  wav.writeUInt16LE(2, 32)
-  wav.writeUInt16LE(16, 34)
-  wav.write('data', 36)
-  wav.writeUInt32LE(data.length, 40)
-  wav.set(data, 44)
-  return wav
-}
-
 export class WeixinMedia {
   readonly #references = new Map<string, MediaReference>()
   readonly #shutdown: AbortSignal
@@ -150,7 +126,7 @@ export class WeixinMedia {
     if (bytes.length > limit) throw new MediaError('TOO_LARGE')
     let result: Buffer
     try {
-      result = format === 'wav' ? await toWav(bytes) : bytes
+      result = format === 'wav' ? await silkToWav(bytes) : bytes
     } catch {
       operationSignal.throwIfAborted()
       throw new MediaError('DECODE_FAILED')

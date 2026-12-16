@@ -3,7 +3,7 @@ import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { BlockList, isIP } from 'node:net'
 import { basename, win32 } from 'node:path'
-import { Agent } from 'undici'
+import { Agent, type Dispatcher, Dispatcher1Wrapper } from 'undici'
 import type { MediaSourceStream } from '../core/message/media.ts'
 
 const privateV4 = new BlockList()
@@ -65,7 +65,7 @@ export async function download(
   url: URL,
   signal: AbortSignal,
   limit: number,
-  dispatcher?: Agent,
+  dispatcher?: Dispatcher,
 ): Promise<Buffer> {
   const init = { signal, redirect: 'error' as const, dispatcher }
   const response = await fetch(url, init)
@@ -98,7 +98,7 @@ export async function downloadStream(
   url: URL,
   signal: AbortSignal,
   limit: number,
-  dispatcher?: Agent,
+  dispatcher?: Dispatcher,
 ): Promise<MediaSourceStream> {
   let response: Response
   try {
@@ -190,12 +190,12 @@ export function bufferMediaStream(bytes: Buffer, mediaType?: string): MediaSourc
   }
 }
 
-function remoteDispatcher(url: URL): Agent {
+export function remoteDispatcher(url: URL): Dispatcher {
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password)
     throw new Error('媒体来源不受信任')
   const hostname = url.hostname.replace(/^\[|\]$/g, '')
   if (isIP(hostname) && !publicAddress(hostname)) throw new Error('不能访问非公网媒体地址')
-  return new Agent({
+  const dispatcher = new Agent({
     connect: {
       lookup(host, options, callback) {
         void lookup(host, { all: true, family: options.family, hints: options.hints }).then(
@@ -211,6 +211,7 @@ function remoteDispatcher(url: URL): Agent {
       },
     },
   })
+  return new Dispatcher1Wrapper(dispatcher)
 }
 
 export async function localMedia(url: URL, signal: AbortSignal, limit: number): Promise<Buffer> {
@@ -232,6 +233,30 @@ export async function localMedia(url: URL, signal: AbortSignal, limit: number): 
   } finally {
     await file.close()
   }
+}
+
+export async function silkToWav(bytes: Buffer): Promise<Buffer> {
+  const { decode, getDuration, isSilk } = await import('silk-wasm')
+  if (bytes.length > 1024 * 1024 || !isSilk(bytes) || getDuration(bytes) > 5 * 60_000)
+    throw new Error('不是可转换的 SILK 语音')
+  const rate = 24_000
+  const { data } = await decode(bytes, rate)
+  if (!data.length || data.length > 25 * 1024 * 1024 - 44) throw new Error('语音解码结果超出范围')
+  const wav = Buffer.alloc(44 + data.length)
+  wav.write('RIFF')
+  wav.writeUInt32LE(wav.length - 8, 4)
+  wav.write('WAVEfmt ', 8)
+  wav.writeUInt32LE(16, 16)
+  wav.writeUInt16LE(1, 20)
+  wav.writeUInt16LE(1, 22)
+  wav.writeUInt32LE(rate, 24)
+  wav.writeUInt32LE(rate * 2, 28)
+  wav.writeUInt16LE(2, 32)
+  wav.writeUInt16LE(16, 34)
+  wav.write('data', 36)
+  wav.writeUInt32LE(data.length, 40)
+  wav.set(data, 44)
+  return wav
 }
 
 export function mediaName(value: string | undefined): string | undefined {
