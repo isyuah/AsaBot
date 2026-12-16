@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
 import { OneBotAdapter, onebot11Schema } from '../src/adapters/onebot11/index.ts'
 import { MockOneBot } from '../src/adapters/onebot11/testing.ts'
-import { definePlugin, z } from '../src/index.ts'
+import { definePlugin, type PluginState, z } from '../src/index.ts'
 import { createTestApp, type TestApp } from '../src/testing/index.ts'
 
 const apps: TestApp[] = []
@@ -205,6 +205,8 @@ describe('HTTP service contract', () => {
     const { url } = await start()
     const cookie = await login(url)
     const overview = await (await request(url, cookie, '/overview')).json()
+    const plugins: PluginState[] = await (await request(url, cookie, '/plugins')).json()
+    const active = plugins.filter((item) => item.state === 'active').length
     expect(overview).toMatchObject({
       version: expect.any(String),
       node: process.version,
@@ -221,11 +223,18 @@ describe('HTTP service contract', () => {
           },
         },
       ],
-      plugins: { active: 7 },
+      plugins: { active },
       today: { received: 0, sent: 0 },
     })
-    const plugins = await (await request(url, cookie, '/plugins')).json()
-    expect(plugins.find((item: { name: string }) => item.name === 'panel-sample')).toMatchObject({
+    expect(plugins).toContainEqual(
+      expect.objectContaining({
+        name: 'webhook-inbox',
+        source: 'builtin',
+        state: 'active',
+        provides: ['notifications'],
+      }),
+    )
+    expect(plugins.find((item) => item.name === 'panel-sample')).toMatchObject({
       state: 'active',
       provides: [],
       inject: [{ name: 'coins', optional: true }],
@@ -286,10 +295,14 @@ describe('HTTP service contract', () => {
       commands: [],
     })
     expect((await fetch(`${url}/plugins/panel-sample/hello`)).status).toBe(404)
+    expect(await (await request(url, cookie, '/overview')).json()).toMatchObject({
+      plugins: { active: active - 1 },
+    })
     expect(await (await request(url, cookie, '/plugins/panel-sample/enable', 'POST')).json()).toMatchObject({
       state: 'active',
     })
     expect((await fetch(`${url}/plugins/panel-sample/hello`)).status).toBe(200)
+    expect(await (await request(url, cookie, '/overview')).json()).toMatchObject({ plugins: { active } })
     const entry = { list: 'block', subject: 'user', key: 'playground:20' }
     expect((await request(url, cookie, '/acl', 'POST', entry)).status).toBe(200)
     expect(await (await request(url, cookie, '/acl')).json()).toContainEqual(entry)
