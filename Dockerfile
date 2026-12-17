@@ -10,6 +10,7 @@ FROM dependencies AS web-build
 RUN pnpm install --frozen-lockfile
 COPY web/ ./web/
 COPY packages/panel-ui/src/ ./packages/panel-ui/src/
+COPY src/plugins/notifications/contracts.ts ./src/plugins/notifications/contracts.ts
 RUN pnpm --filter web build
 
 FROM dependencies AS production-dependencies
