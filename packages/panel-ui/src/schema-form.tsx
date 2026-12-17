@@ -1,6 +1,6 @@
-import { Braces, Plus, RotateCcw, Trash2, X } from 'lucide-react'
+import { Braces, ChevronDown, Plus, RotateCcw, Trash2, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
-import { type ReactNode, useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { softSpring } from './motion.ts'
 import { TargetListControl, TargetPicker } from './target-picker.tsx'
 import type { JsonSchema, SchemaOptions, SchemaOptionsResolver } from './types.ts'
@@ -19,6 +19,16 @@ export type { SchemaOptions, SchemaOptionsResolver } from './types.ts'
 const primitives = new Set(['string', 'number', 'integer', 'boolean'])
 /** Keys whose values the server masks; mirrors the redaction list of the backend. */
 const secretKeys = new Set(['accessToken', 'token', 'password', 'apiToken', 'appSecret'])
+
+let activeDirtyForms = 0
+
+function syncDirtyState(delta: number) {
+  activeDirtyForms = Math.max(0, activeDirtyForms + delta)
+  if (typeof document !== 'undefined') {
+    if (activeDirtyForms > 0) document.documentElement.dataset.asabotDirty = '1'
+    else delete document.documentElement.dataset.asabotDirty
+  }
+}
 
 /**
  * The field type, with one addition: `scalar` for an anyOf of primitives (e.g. durations accepted as 30000 or
@@ -138,6 +148,7 @@ export function SchemaForm({
   const [jsonMode, setJsonMode] = useState(!supported)
   const [jsonText, setJsonText] = useState(() => JSON.stringify(initial, null, 2))
   const [jsonError, setJsonError] = useState<string | null>(null)
+  const formRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     setDraft(initial)
@@ -147,6 +158,31 @@ export function SchemaForm({
   const dirty = jsonMode
     ? jsonText !== JSON.stringify(initial, null, 2)
     : JSON.stringify(draft) !== JSON.stringify(initial)
+
+  useEffect(() => {
+    if (!dirty) return
+    syncDirtyState(1)
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => {
+      syncDirtyState(-1)
+      window.removeEventListener('beforeunload', onBeforeUnload)
+    }
+  }, [dirty])
+
+  useEffect(() => {
+    const keys = Object.keys(issues)
+    if (keys.length === 0) return
+    const firstKey = keys[0]
+    const target =
+      (firstKey ? document.getElementById(`field-${firstKey.replace(/\./g, '-')}`) : null) ??
+      formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')
+    if (!target) return
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    if (typeof target.focus === 'function') target.focus({ preventScroll: true })
+  }, [issues])
 
   const submit = () => {
     if (!jsonMode) return onSubmit(draft)
@@ -162,7 +198,7 @@ export function SchemaForm({
   }
 
   return (
-    <div>
+    <div ref={formRef}>
       <div className="mb-4 flex items-center justify-between">
         <p className="text-[12.5px] text-fg-3">{note}</p>
         {supported && (
@@ -344,17 +380,16 @@ function SchemaFields({
 
         if (type === 'object' && !child.enum) {
           return (
-            <fieldset key={key} className="space-y-4 rounded-xl border border-border p-4">
-              <legend className="px-1 text-[12.5px] font-medium text-fg-2">{label}</legend>
-              <SchemaFields
-                schema={child}
-                value={current}
-                path={childPath}
-                issues={issues}
-                resolveOptions={resolveOptions}
-                onChange={onChange}
-              />
-            </fieldset>
+            <ObjectFieldset
+              key={key}
+              label={label}
+              schema={child}
+              value={current}
+              path={childPath}
+              issues={issues}
+              resolveOptions={resolveOptions}
+              onChange={onChange}
+            />
           )
         }
 
@@ -381,15 +416,12 @@ function SchemaFields({
         }
 
         const source = type === 'string' ? child['x-asabot-options'] : undefined
+        const isSecret = secretKeys.has(key) || child.writeOnly === true
+        const hint = isSecret
+          ? [child.description, '留空或保持原样则不修改当前密钥，输入新值将覆盖'].filter(Boolean).join(' · ')
+          : child.description
         return (
-          <Field
-            key={key}
-            label={label}
-            hint={child.description}
-            error={error}
-            required={required}
-            htmlFor={id}
-          >
+          <Field key={key} label={label} hint={hint} error={error} required={required} htmlFor={id}>
             {source?.source === 'targets' && resolveOptions ? (
               <TargetPicker
                 id={id}
@@ -414,7 +446,7 @@ function SchemaFields({
                 id={id}
                 schema={child}
                 value={current}
-                secret={secretKeys.has(key) || child.writeOnly === true}
+                secret={isSecret}
                 invalid={Boolean(error)}
                 onChange={(next) => onChange(childPath, next)}
               />
@@ -423,6 +455,71 @@ function SchemaFields({
         )
       })}
     </>
+  )
+}
+
+function ObjectFieldset({
+  label,
+  schema,
+  value,
+  path,
+  issues,
+  resolveOptions,
+  onChange,
+}: {
+  label: string
+  schema: JsonSchema
+  value: Value
+  path: string[]
+  issues: Issues
+  resolveOptions?: SchemaOptionsResolver
+  onChange: (path: string[], value: Value) => void
+}) {
+  const count = Object.keys(schema.properties ?? {}).length
+  const prefix = `${path.join('.')}.`
+  const hasIssue = Object.keys(issues).some((key) => key === path.join('.') || key.startsWith(prefix))
+  const collapsible = count >= 4
+  const [open, setOpen] = useState(!collapsible || hasIssue)
+
+  useEffect(() => {
+    if (hasIssue) setOpen(true)
+  }, [hasIssue])
+
+  return (
+    <fieldset className="rounded-xl border border-border p-4">
+      <legend className="px-1 text-[12.5px] font-medium text-fg-2">
+        {collapsible ? (
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen((current) => !current)}
+            className="inline-flex cursor-pointer items-center gap-1.5 hover:text-fg"
+          >
+            <ChevronDown
+              className={cn('size-3.5 transition-transform duration-150', !open && '-rotate-90')}
+            />
+            <span>{label}</span>
+            <span className="text-[11px] font-normal text-fg-3">({count} 项)</span>
+          </button>
+        ) : (
+          label
+        )}
+      </legend>
+      {open ? (
+        <div className="space-y-4">
+          <SchemaFields
+            schema={schema}
+            value={value}
+            path={path}
+            issues={issues}
+            resolveOptions={resolveOptions}
+            onChange={onChange}
+          />
+        </div>
+      ) : (
+        <p className="text-[12px] text-fg-3">已折叠 {count} 项配置，点击标题展开</p>
+      )}
+    </fieldset>
   )
 }
 

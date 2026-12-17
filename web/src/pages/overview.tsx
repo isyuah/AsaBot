@@ -1,6 +1,7 @@
 import {
   Avatar,
   Badge,
+  Button,
   Card,
   CardHeader,
   cn,
@@ -20,6 +21,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Bot,
+  Cable,
   ChevronRight,
   Cpu,
   FlaskConical,
@@ -27,6 +29,7 @@ import {
   Puzzle,
   Radio,
   ScrollText,
+  X,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { type ReactNode, useEffect, useState } from 'react'
@@ -37,9 +40,18 @@ import { useLiveMessages } from '../lib/realtime.tsx'
 import { Link } from '../lib/router.tsx'
 import type { BotView } from '../lib/types.ts'
 
+const onboardingStorageKey = 'asabot.onboarding.dismissed'
+
 export function OverviewPage() {
   const overview = useQuery({ queryKey: ['overview'], queryFn: api.overview, refetchInterval: 60_000 })
   const [range, setRange] = useState<'1h' | '24h'>('1h')
+  const [onboardingDismissed, setOnboardingDismissed] = useState(() => {
+    try {
+      return window.localStorage.getItem(onboardingStorageKey) === '1'
+    } catch {
+      return false
+    }
+  })
   const stats = useQuery({
     queryKey: ['stats', range],
     queryFn: () => api.stats(range),
@@ -48,6 +60,7 @@ export function OverviewPage() {
   })
   const data = overview.data
   const online = data?.bots.filter((bot) => bot.status === 'online').length ?? 0
+  const showOnboarding = Boolean(data && data.bots.length === 0 && !onboardingDismissed)
 
   return (
     <>
@@ -70,6 +83,76 @@ export function OverviewPage() {
         </Card>
       )}
 
+      {showOnboarding && (
+        <Card className="mb-3 p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-[14.5px] font-semibold text-fg">快速开始使用 AsaBot</h2>
+              <p className="mt-0.5 text-[12.5px] text-fg-3">
+                尚未检测到已连接的机器人，按以下三步即可完成初始化并验证响应。
+              </p>
+            </div>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="关闭快速开始引导"
+              onClick={() => {
+                setOnboardingDismissed(true)
+                try {
+                  window.localStorage.setItem(onboardingStorageKey, '1')
+                } catch {}
+              }}
+            >
+              <X className="size-3.5" />
+            </Button>
+          </div>
+          <div className="mt-4 grid gap-2.5 sm:grid-cols-3">
+            {[
+              {
+                step: '1',
+                to: '/bots/connections/new',
+                icon: <Cable className="size-4" />,
+                title: '添加平台连接',
+                description: '接入 OneBot、飞书、企业微信等适配器',
+              },
+              {
+                step: '2',
+                to: '/plugins',
+                icon: <Puzzle className="size-4" />,
+                title: '启用与配置插件',
+                description: '管理内置插件或安装扩展功能',
+              },
+              {
+                step: '3',
+                to: '/playground',
+                icon: <FlaskConical className="size-4" />,
+                title: '在调试台测试',
+                description: '无需真实群聊即可模拟消息与命令',
+              },
+            ].map((item) => (
+              <Link
+                key={item.step}
+                to={item.to}
+                className="group flex items-start gap-3 rounded-xl border border-border bg-surface-2/50 p-3.5 transition-colors hover:border-border-strong hover:bg-surface-2"
+              >
+                <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent-soft-fg">
+                  {item.icon}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1 text-[13px] font-medium text-fg">
+                    <span className="truncate">
+                      {item.step}. {item.title}
+                    </span>
+                    <ChevronRight className="size-3.5 shrink-0 text-fg-3 transition-transform group-hover:translate-x-0.5" />
+                  </div>
+                  <p className="mt-0.5 text-[12px] text-fg-3">{item.description}</p>
+                </div>
+              </Link>
+            ))}
+          </div>
+        </Card>
+      )}
+
       <motion.div
         variants={stagger}
         initial="initial"
@@ -77,6 +160,7 @@ export function OverviewPage() {
         className="grid grid-cols-2 gap-3 lg:grid-cols-4"
       >
         <StatTile
+          to="/bots"
           icon={<Bot />}
           label="在线机器人"
           loading={!data}
@@ -97,6 +181,7 @@ export function OverviewPage() {
           }
         />
         <StatTile
+          to="/history"
           icon={<ArrowDownLeft />}
           label="今日收到"
           loading={!data}
@@ -104,6 +189,7 @@ export function OverviewPage() {
           footer="条消息"
         />
         <StatTile
+          to="/history"
           icon={<ArrowUpRight />}
           label="今日发出"
           loading={!data}
@@ -111,15 +197,14 @@ export function OverviewPage() {
           footer="条消息"
         />
         <StatTile
+          to="/plugins"
           icon={<Puzzle />}
           label="运行中插件"
           loading={!data}
           value={<NumberTicker value={data?.plugins.active ?? 0} />}
           footer={
             data && data.plugins.failed > 0 ? (
-              <Link to="/plugins" className="text-danger hover:underline">
-                {data.plugins.failed} 个加载失败
-              </Link>
+              <span className="text-danger">{data.plugins.failed} 个加载失败</span>
             ) : (
               `${data?.plugins.disabled ?? 0} 个已停用`
             )
@@ -203,34 +288,50 @@ export function OverviewPage() {
 }
 
 function StatTile({
+  to,
   icon,
   label,
   value,
   footer,
   loading,
 }: {
+  to?: string
   icon: ReactNode
   label: string
   value: ReactNode
   footer: ReactNode
   loading: boolean
 }) {
+  const card = (
+    <Card
+      className={cn(
+        'group relative overflow-hidden px-5 pt-4 pb-4 transition-colors',
+        to && 'hover:border-border-strong',
+      )}
+    >
+      <div className="flex items-center justify-between text-[12.5px] text-fg-3">
+        {label}
+        <span className="flex size-7 items-center justify-center rounded-lg bg-surface-2 text-fg-3 transition-colors group-hover:bg-accent-soft group-hover:text-accent-soft-fg [&>svg]:size-3.5">
+          {icon}
+        </span>
+      </div>
+      {loading ? (
+        <Skeleton className="mt-2 h-8 w-20" />
+      ) : (
+        <div className="mt-1.5 text-[28px] leading-9 font-semibold tracking-[-0.03em] text-fg">{value}</div>
+      )}
+      <div className="mt-1 text-[12px] text-fg-3">{footer}</div>
+    </Card>
+  )
   return (
     <motion.div variants={staggerItem} whileHover={{ y: -2 }} transition={softSpring}>
-      <Card className="group relative overflow-hidden px-5 pt-4 pb-4">
-        <div className="flex items-center justify-between text-[12.5px] text-fg-3">
-          {label}
-          <span className="flex size-7 items-center justify-center rounded-lg bg-surface-2 text-fg-3 transition-colors group-hover:bg-accent-soft group-hover:text-accent-soft-fg [&>svg]:size-3.5">
-            {icon}
-          </span>
-        </div>
-        {loading ? (
-          <Skeleton className="mt-2 h-8 w-20" />
-        ) : (
-          <div className="mt-1.5 text-[28px] leading-9 font-semibold tracking-[-0.03em] text-fg">{value}</div>
-        )}
-        <div className="mt-1 text-[12px] text-fg-3">{footer}</div>
-      </Card>
+      {to ? (
+        <Link to={to} className="block">
+          {card}
+        </Link>
+      ) : (
+        card
+      )}
     </motion.div>
   )
 }
@@ -263,7 +364,14 @@ function BotsCard({ bots }: { bots: BotView[] | undefined }) {
           <EmptyState
             icon={<Radio />}
             title="还没有连接"
-            description="在配置文件的 adapters 段配置一个适配器，例如 OneBot 11 的正向或反向 WS。"
+            description="添加一个平台连接（如 OneBot 11、飞书或企业微信）即可上线机器人。"
+            action={
+              <Link to="/bots/connections/new">
+                <Button size="sm" variant="secondary">
+                  添加连接
+                </Button>
+              </Link>
+            }
             className="py-8"
           />
         ) : (

@@ -118,6 +118,9 @@ export function PlaygroundPage() {
   const [mentions, setMentions] = useState<string[]>([])
   const [mentionDraft, setMentionDraft] = useState('')
   const [replyTo, setReplyTo] = useState<Entry | null>(null)
+  const [sentHistory, setSentHistory] = useState<string[]>([])
+  const [historyIndex, setHistoryIndex] = useState(-1)
+  const draftBeforeHistory = useRef('')
   const [entries, setEntries] = useState<Entry[]>([])
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -240,6 +243,10 @@ export function PlaygroundPage() {
     ]
     const sourceId = nextId++
     setEntries((list) => [...list, { id: sourceId, from: 'user', time: Date.now(), message, text: content }])
+    if (content) {
+      setSentHistory((list) => (list[0] === content ? list : [content, ...list].slice(0, 50)))
+    }
+    setHistoryIndex(-1)
     setInput('')
     setImage(null)
     setMentions([])
@@ -273,6 +280,32 @@ export function PlaygroundPage() {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault()
       submit()
+      return
+    }
+    if (event.key === 'ArrowUp' && !event.shiftKey && !event.nativeEvent.isComposing) {
+      const target = event.currentTarget
+      if (target.selectionStart === 0 && target.selectionEnd === 0 && sentHistory.length > 0) {
+        event.preventDefault()
+        if (historyIndex === -1) draftBeforeHistory.current = input
+        const next = Math.min(historyIndex + 1, sentHistory.length - 1)
+        setHistoryIndex(next)
+        setInput(sentHistory[next] ?? '')
+      }
+      return
+    }
+    if (
+      event.key === 'ArrowDown' &&
+      !event.shiftKey &&
+      !event.nativeEvent.isComposing &&
+      historyIndex !== -1
+    ) {
+      const target = event.currentTarget
+      if (target.selectionStart === target.value.length && target.selectionEnd === target.value.length) {
+        event.preventDefault()
+        const next = historyIndex - 1
+        setHistoryIndex(next)
+        setInput(next === -1 ? draftBeforeHistory.current : (sentHistory[next] ?? ''))
+      }
     }
   }
 
@@ -348,6 +381,51 @@ export function PlaygroundPage() {
                   </motion.div>
                 )}
               </AnimatePresence>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  {
+                    label: '普通成员',
+                    active: !superuser && role === 'member',
+                    apply: () => {
+                      setUserId('10001')
+                      setNickname('测试用户')
+                      setRole('member')
+                      setSuperuser(false)
+                    },
+                  },
+                  {
+                    label: '群管理员',
+                    active: !superuser && role === 'admin',
+                    apply: () => {
+                      setUserId('10002')
+                      setNickname('群管理员')
+                      setRole('admin')
+                      setSuperuser(false)
+                    },
+                  },
+                  {
+                    label: '超级用户',
+                    active: superuser,
+                    apply: () => {
+                      setUserId('10000')
+                      setNickname('超级管理员')
+                      setRole('owner')
+                      setSuperuser(true)
+                    },
+                  },
+                ].map((preset) => (
+                  <Button
+                    key={preset.label}
+                    type="button"
+                    size="sm"
+                    variant={preset.active ? 'secondary' : 'ghost'}
+                    onClick={preset.apply}
+                    className="h-7 px-2.5 text-[12px]"
+                  >
+                    {preset.label}
+                  </Button>
+                ))}
+              </div>
               <ToggleRow
                 id="pg-superuser"
                 title="超管"

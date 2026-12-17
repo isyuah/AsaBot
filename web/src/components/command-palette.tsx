@@ -2,7 +2,17 @@ import { Kbd, spring } from '@asabot/panel-ui'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Command } from 'cmdk'
-import { CornerDownLeft, FlaskConical, LogOut, Monitor, Moon, RotateCw, Search, Sun } from 'lucide-react'
+import {
+  AlertTriangle,
+  CornerDownLeft,
+  FlaskConical,
+  LogOut,
+  Monitor,
+  Moon,
+  RotateCw,
+  Search,
+  Sun,
+} from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { type ReactNode, useRef } from 'react'
 import { toast } from 'sonner'
@@ -11,7 +21,7 @@ import { navigate } from '../lib/router.tsx'
 import { resetSession } from '../lib/session.ts'
 import { useTheme } from '../lib/theme.tsx'
 import { commandPalette, playgroundDraft, useCommandPalette } from '../lib/ui-state.ts'
-import { navGroups } from './layout/nav.ts'
+import { builtinPluginPages, navGroups, pluginPageItems } from './layout/nav.ts'
 
 export function CommandPalette() {
   const request = useCommandPalette()
@@ -94,18 +104,32 @@ export function CommandPalette() {
                       </Command.Empty>
 
                       <Command.Group heading="跳转">
-                        {navGroups.flatMap((group) =>
-                          group.items.map((item) => (
-                            <PaletteItem
-                              key={item.to}
-                              value={`page ${item.label} ${item.to}`}
-                              icon={<item.icon className="size-4" />}
-                              onSelect={() => run(() => navigate(item.to))}
-                            >
-                              {item.label}
-                            </PaletteItem>
-                          )),
-                        )}
+                        {[
+                          ...navGroups.flatMap((group) => group.items),
+                          ...builtinPluginPages.filter((item) =>
+                            (plugins.data ?? []).some(
+                              (plugin) => plugin.name === item.plugin && plugin.state === 'active',
+                            ),
+                          ),
+                          ...pluginPageItems(plugins.data ?? []),
+                        ].map((item) => (
+                          <PaletteItem
+                            key={item.to}
+                            value={`page ${item.label} ${item.to}`}
+                            icon={<item.icon className="size-4" />}
+                            onSelect={() => run(() => navigate(item.to))}
+                          >
+                            {item.label}
+                          </PaletteItem>
+                        ))}
+                        <PaletteItem
+                          value="action logs error 错误日志 排查"
+                          icon={<AlertTriangle className="size-4" />}
+                          hint="日志"
+                          onSelect={() => run(() => navigate('/logs?level=50'))}
+                        >
+                          查看 Error 级别日志
+                        </PaletteItem>
                       </Command.Group>
 
                       {commands.data && commands.data.length > 0 && (

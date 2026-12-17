@@ -1,6 +1,6 @@
 import { Button, cn, Kbd, Logo, Skeleton, StatusDot, softSpring, spring, Tooltip } from '@asabot/panel-ui'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { LogOut, Menu as MenuIcon, Monitor, Moon, Search, Sun } from 'lucide-react'
+import { LogOut, Menu as MenuIcon, Monitor, Moon, RefreshCw, Search, Sun, WifiOff } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { type ComponentType, lazy, type ReactNode, Suspense, useEffect, useState } from 'react'
 import { api } from '../../lib/api.ts'
@@ -153,34 +153,37 @@ export function Shell() {
       </AnimatePresence>
 
       <div className="relative z-0 flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center gap-3 px-4 lg:hidden">
+        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border/60 px-4 lg:hidden">
           <Button variant="ghost" size="icon" aria-label="打开导航" onClick={() => setMobileOpen(true)}>
             <MenuIcon className="size-4.5" />
           </Button>
           <Logo className="size-6" />
-          <span className="font-semibold tracking-tight">AsaBot</span>
+          <span className="min-w-0 flex-1 truncate font-semibold tracking-tight">
+            {current?.label ?? 'AsaBot'}
+          </span>
+          <Button variant="ghost" size="icon" aria-label="搜索或跳转" onClick={() => openCommandPalette()}>
+            <Search className="size-4" />
+          </Button>
         </header>
+        <ConnectionBanner />
         <main
           className={cn(
             'min-h-0 flex-1',
             pluginPage ? 'overflow-clip' : 'overflow-y-auto [scrollbar-gutter:stable]',
           )}
         >
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.div
-              key={key}
-              initial={{ opacity: 0, y: 10, filter: 'blur(3px)' }}
-              animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-              exit={{ opacity: 0, y: -6, filter: 'blur(2px)', transition: { duration: 0.12 } }}
-              transition={softSpring}
-              className={cn(
-                'mx-auto w-full max-w-[1180px] px-5 lg:px-10',
-                pluginPage ? 'flex h-full min-h-0 flex-col py-4 lg:py-5' : 'py-7 lg:py-9',
-              )}
-            >
-              {pluginPage ? <PluginPageHost path={key} /> : <route.Page />}
-            </motion.div>
-          </AnimatePresence>
+          <motion.div
+            key={key}
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.14, ease: 'easeOut' }}
+            className={cn(
+              'mx-auto w-full max-w-[1180px] px-5 lg:px-10',
+              pluginPage ? 'flex h-full min-h-0 flex-col py-4 lg:py-5' : 'py-7 lg:py-9',
+            )}
+          >
+            {pluginPage ? <PluginPageHost path={key} /> : <route.Page />}
+          </motion.div>
         </main>
       </div>
       <CommandPalette />
@@ -199,6 +202,13 @@ function Sidebar({
   onNavigate?: () => void
 }) {
   const overview = useQuery({ queryKey: ['overview'], queryFn: api.overview })
+  const failedPlugins = overview.data?.plugins.failed ?? 0
+  const offlineBots = overview.data ? overview.data.bots.filter((bot) => bot.status !== 'online').length : 0
+  const badgeFor = (to: string): { count: number; tone: 'danger' | 'warning' } | undefined => {
+    if (to === '/plugins' && failedPlugins > 0) return { count: failedPlugins, tone: 'danger' }
+    if (to === '/bots' && offlineBots > 0) return { count: offlineBots, tone: 'warning' }
+    return undefined
+  }
   return (
     <div className="flex h-full flex-col px-3 pt-4 pb-3">
       <div className="flex items-center gap-2.5 px-2 pb-5">
@@ -229,7 +239,12 @@ function Sidebar({
             <ul className="space-y-0.5">
               {group.items.map((item) => (
                 <li key={item.to}>
-                  <NavLink item={item} active={item.to === path} onNavigate={onNavigate} />
+                  <NavLink
+                    item={item}
+                    active={item.to === path}
+                    badge={badgeFor(item.to)}
+                    onNavigate={onNavigate}
+                  />
                 </li>
               ))}
             </ul>
@@ -248,7 +263,17 @@ function Sidebar({
   )
 }
 
-function NavLink({ item, active, onNavigate }: { item: NavItem; active: boolean; onNavigate?: () => void }) {
+function NavLink({
+  item,
+  active,
+  badge,
+  onNavigate,
+}: {
+  item: NavItem
+  active: boolean
+  badge?: { count: number; tone: 'danger' | 'warning' }
+  onNavigate?: () => void
+}) {
   const Icon = item.icon
   return (
     <Link
@@ -267,8 +292,70 @@ function NavLink({ item, active, onNavigate }: { item: NavItem; active: boolean;
         />
       )}
       <Icon className={cn('relative size-4 transition-colors', active ? 'text-accent' : 'text-fg-3')} />
-      <span className="relative">{item.label}</span>
+      <span className="relative flex-1 truncate">{item.label}</span>
+      {badge && (
+        <span
+          className={cn(
+            'relative inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full px-1 text-[10.5px] font-semibold tabular',
+            badge.tone === 'danger' ? 'bg-danger-soft text-danger' : 'bg-warning-soft text-warning',
+          )}
+        >
+          {badge.count}
+        </span>
+      )}
     </Link>
+  )
+}
+
+function ConnectionBanner() {
+  const connection = useConnection()
+  const client = useQueryClient()
+  const [visible, setVisible] = useState(false)
+  const [wasDisconnected, setWasDisconnected] = useState(false)
+
+  useEffect(() => {
+    if (connection === 'closed') {
+      const timer = window.setTimeout(() => {
+        setVisible(true)
+        setWasDisconnected(true)
+      }, 2500)
+      return () => window.clearTimeout(timer)
+    }
+    setVisible(false)
+    if (connection === 'open' && wasDisconnected) {
+      setWasDisconnected(false)
+      void client.invalidateQueries()
+    }
+  }, [connection, wasDisconnected, client])
+
+  return (
+    <AnimatePresence>
+      {visible && (
+        <motion.div
+          role="status"
+          initial={{ opacity: 0, height: 0 }}
+          animate={{ opacity: 1, height: 'auto' }}
+          exit={{ opacity: 0, height: 0 }}
+          transition={{ duration: 0.18 }}
+          className="overflow-hidden border-b border-danger/20 bg-danger-soft text-danger"
+        >
+          <div className="mx-auto flex max-w-[1180px] items-center justify-between gap-3 px-5 py-2 text-[12.5px] lg:px-10">
+            <span className="flex items-center gap-2 font-medium">
+              <WifiOff className="size-3.5 shrink-0" />与 AsaBot 实时连接已断开，正在尝试自动重连…
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 text-danger hover:bg-danger/10"
+              onClick={() => window.location.reload()}
+            >
+              <RefreshCw className="size-3" />
+              刷新
+            </Button>
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   )
 }
 

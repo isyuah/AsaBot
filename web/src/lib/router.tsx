@@ -14,8 +14,16 @@ function subscribe(listener: () => void): () => void {
   }
 }
 
-export function navigate(path: string): void {
+export function navigate(path: string, options?: { force?: boolean }): void {
   if (path === window.location.pathname + window.location.search) return
+  if (
+    !options?.force &&
+    typeof document !== 'undefined' &&
+    document.documentElement.dataset.asabotDirty === '1' &&
+    !window.confirm('当前页面有未保存的修改，确定要离开吗？')
+  ) {
+    return
+  }
   window.history.pushState(null, '', path)
   for (const listener of listeners) listener()
 }
