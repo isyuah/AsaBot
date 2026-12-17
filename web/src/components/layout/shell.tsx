@@ -1,8 +1,8 @@
-import { Button, cn, Kbd, Logo, StatusDot, softSpring, spring, Tooltip } from '@asabot/panel-ui'
+import { Button, cn, Kbd, Logo, Skeleton, StatusDot, softSpring, spring, Tooltip } from '@asabot/panel-ui'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { LogOut, Menu as MenuIcon, Monitor, Moon, Search, Sun } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
-import { type ComponentType, type ReactNode, useEffect, useState } from 'react'
+import { type ComponentType, lazy, type ReactNode, Suspense, useEffect, useState } from 'react'
 import { api } from '../../lib/api.ts'
 import { useConnection } from '../../lib/realtime.tsx'
 import { Link, usePath } from '../../lib/router.tsx'
@@ -27,12 +27,23 @@ import { CommandPalette } from '../command-palette.tsx'
 import { OperationsDock } from '../plugin-manage.tsx'
 import { builtinPluginPages, type NavItem, navGroups, pluginPageItems } from './nav.ts'
 
+const NotificationsPage = lazy(() => import('../../pages/notifications/index.tsx'))
+
+function NotificationsRoute() {
+  return (
+    <Suspense fallback={<Skeleton className="h-80 rounded-xl" />}>
+      <NotificationsPage />
+    </Suspense>
+  )
+}
+
 const pages: Record<string, ComponentType> = {
   '/': OverviewPage,
   '/plugins': PluginsPage,
   '/commands': CommandsPage,
   '/groups': GroupsPage,
   '/history': HistoryPage,
+  '/notifications': NotificationsRoute,
   '/bots': BotsPage,
   '/adapters': AdaptersPage,
   '/playground': PlaygroundPage,
@@ -53,6 +64,7 @@ function resolveRoute(path: string): Route {
   if (path.startsWith('/plugin/')) return { key: '/plugins', Page: PluginDetailPage }
   if (path.startsWith('/groups/')) return { key: '/groups', Page: GroupsPage }
   if (path.startsWith('/tasks/')) return { key: '/tasks', Page: TasksPage }
+  if (path.startsWith('/notifications/')) return { key: '/notifications', Page: NotificationsRoute }
   if (path.startsWith('/pages/')) return { key: path, pluginPage: true }
   return { key: path, Page: NotFoundPage }
 }

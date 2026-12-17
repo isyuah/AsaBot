@@ -1,6 +1,7 @@
 import {
   AppWindow,
   BarChart3,
+  Bell,
   Bot,
   Cable,
   Calendar,
@@ -59,6 +60,7 @@ export const navGroups: { label: string; items: NavItem[] }[] = [
 
 /** Pages that exist only while a built-in plugin is active; the panel implements them natively. */
 export const builtinPluginPages: (NavItem & { plugin: string; group: string })[] = [
+  { to: '/notifications', label: '通知中心', icon: Bell, plugin: 'notifications', group: '运维' },
   { to: '/history', label: '消息记录', icon: MessagesSquare, plugin: 'history', group: '运维' },
 ]
 

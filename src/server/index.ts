@@ -249,13 +249,13 @@ export class HttpServer implements ServerService {
   private readonly http: Server
   private readonly websocket = new WebSocketServer({ noServer: true })
   private readonly clientSessions = new Map<WebSocket, string | undefined>()
-  constructor(app: App) {
+  constructor(app: App, notifications?: Hono) {
     this.app = app
     this.playground = new Playground(app)
     this.settings = new SettingsService(app)
     this.connectionSetups = new ConnectionSetups(app, this.settings)
     this.groups = new Groups(app)
-    const routes = this.routes()
+    const routes = this.routes(notifications)
     const listener = getRequestListener(routes.fetch)
     this.http = createServer((request, response) => {
       if (unsafePluginPageUrl(request.url ?? '/')) {
@@ -339,7 +339,7 @@ export class HttpServer implements ServerService {
     )
   }
 
-  private routes(): Hono<Env> {
+  private routes(notifications?: Hono): Hono<Env> {
     const routes = new Hono<Env>()
     routes.onError((error, c) => {
       if (error instanceof HttpError) return failure(c, error)
@@ -391,6 +391,7 @@ export class HttpServer implements ServerService {
     })
     if (this.app.config.server.panelPassword || this.app.setupCode) this.panelRoutes(routes)
     if (this.app.config.server.apiToken) this.publicRoutes(routes)
+    if (notifications) routes.route('/api/notifications', notifications)
     const forwardPlugin = (c: ServerContext): Promise<Response> | Response => {
       const app = this.app.getPluginRoute(c.req.param('name') ?? '')
       if (!app) throw new HttpError(404, 'NOT_FOUND', 'Plugin route not found')

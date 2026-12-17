@@ -12,7 +12,7 @@ describe('plugin management with the Node loader and real npm', () => {
       const timer = setTimeout(() => {
         child.kill()
         reject(new Error('Plugin management child timed out'))
-      }, 120_000)
+      }, 240_000)
       child.on('error', (error) => {
         clearTimeout(timer)
         reject(error)
@@ -23,5 +23,5 @@ describe('plugin management with the Node loader and real npm', () => {
         else reject(new Error(`Plugin management child exited ${code}`))
       })
     })
-  }, 130_000)
+  }, 250_000)
 })
