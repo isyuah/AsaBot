@@ -14,7 +14,7 @@ function subscribe(listener: () => void): () => void {
   }
 }
 
-export function navigate(path: string, options?: { force?: boolean }): void {
+export function navigate(path: string, options?: { force?: boolean; replace?: boolean }): void {
   if (path === window.location.pathname + window.location.search) return
   if (
     !options?.force &&
@@ -24,7 +24,8 @@ export function navigate(path: string, options?: { force?: boolean }): void {
   ) {
     return
   }
-  window.history.pushState(null, '', path)
+  if (options?.replace) window.history.replaceState(null, '', path)
+  else window.history.pushState(null, '', path)
   for (const listener of listeners) listener()
 }
 

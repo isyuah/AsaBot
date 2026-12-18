@@ -15,7 +15,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, Eraser, Pause, Play, ScrollText, Search, Workflow, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { api } from '../lib/api.ts'
 import { useClearLogs, useLiveLogs } from '../lib/realtime.tsx'
@@ -42,46 +42,69 @@ function readLevelParam(params: URLSearchParams): LevelFilter {
   return raw && validLevels.has(raw as LevelFilter) ? (raw as LevelFilter) : '10'
 }
 
+function replaceLogParams(mutate: (params: URLSearchParams) => void): void {
+  const params = new URLSearchParams(window.location.search)
+  mutate(params)
+  navigate(`/logs${params.size ? `?${params}` : ''}`, { replace: true, force: true })
+}
+
 export function LogsPage() {
   const location = useLocation()
   const scope = useMemo(() => new URLSearchParams(location.split('?')[1]), [location])
   const live = useLiveLogs()
   const clear = useClearLogs()
-  const [level, setLevel] = useState<LevelFilter>(() => readLevelParam(scope))
-  const [plugin, setPlugin] = useState(() => scope.get('plugin') ?? '*')
-  const [query, setQuery] = useState(() => scope.get('q') ?? '')
-  const [eventId, setEventId] = useState<string | null>(() => scope.get('eventId'))
+  const level = readLevelParam(scope)
+  const plugin = scope.get('plugin') ?? '*'
+  const eventId = scope.get('eventId')
+  const urlQuery = scope.get('q') ?? ''
+  const [query, setQuery] = useState(urlQuery)
+  const prevUrlQuery = useRef(urlQuery)
   const [paused, setPaused] = useState(false)
   const [snapshot, setSnapshot] = useState<LogEntry[] | null>(null)
   const [confirmClear, setConfirmClear] = useState(false)
   const [stick, setStick] = useState(true)
   const scroller = useRef<HTMLDivElement>(null)
 
-  // Sync incoming URL parameters (e.g. from command palette `/logs?level=50` or plugin links).
-  useEffect(() => {
-    const params = new URLSearchParams(location.split('?')[1])
-    setPlugin(params.get('plugin') ?? '*')
-    setLevel(readLevelParam(params))
-    setQuery(params.get('q') ?? '')
-    setEventId(params.get('eventId'))
-  }, [location])
+  const setLevel = (next: LevelFilter) =>
+    replaceLogParams((params) => {
+      if (next !== '10') params.set('level', next)
+      else params.delete('level')
+    })
 
-  // Reflect local filter changes into URL without pushing extra history entries.
+  const setPlugin = (next: string) =>
+    replaceLogParams((params) => {
+      if (next !== '*') params.set('plugin', next)
+      else params.delete('plugin')
+    })
+
+  const setEventId = useCallback(
+    (next: string | null) =>
+      replaceLogParams((params) => {
+        if (next) params.set('eventId', next)
+        else params.delete('eventId')
+      }),
+    [],
+  )
+
+  // Only adopt `q` from the URL when an external navigation or popstate actually changed it.
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search)
-    if (level !== '10') params.set('level', level)
-    else params.delete('level')
-    if (query.trim()) params.set('q', query)
-    else params.delete('q')
-    if (eventId) params.set('eventId', eventId)
-    else params.delete('eventId')
-    if (plugin !== '*') params.set('plugin', plugin)
-    else params.delete('plugin')
-    const next = `/logs${params.size ? `?${params}` : ''}`
-    if (next !== window.location.pathname + window.location.search) {
-      window.history.replaceState(null, '', next)
-    }
-  }, [level, query, eventId, plugin])
+    if (urlQuery === prevUrlQuery.current) return
+    prevUrlQuery.current = urlQuery
+    setQuery(urlQuery)
+  }, [urlQuery])
+
+  // Debounce syncing the search box into the URL to avoid history rate limits while typing.
+  useEffect(() => {
+    if (query === urlQuery) return
+    const timer = window.setTimeout(() => {
+      prevUrlQuery.current = query
+      replaceLogParams((params) => {
+        if (query) params.set('q', query)
+        else params.delete('q')
+      })
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [query, urlQuery])
 
   useEffect(() => {
     if (!confirmClear) return
