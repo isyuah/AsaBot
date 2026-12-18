@@ -15,7 +15,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, Eraser, Pause, Play, ScrollText, Search, Workflow, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { api } from '../lib/api.ts'
 import { useClearLogs, useLiveLogs } from '../lib/realtime.tsx'
@@ -35,26 +35,91 @@ const recordLevels: { value: LogLevel; label: string }[] = [
 const hiddenKeys = new Set(['time', 'level', 'msg', 'plugin', 'eventId', 'pid', 'hostname', 'seq'])
 const maxRendered = 600
 
+const validLevels = new Set<LevelFilter>(['10', '30', '40', '50'])
+
+function readLevelParam(params: URLSearchParams): LevelFilter {
+  const raw = params.get('level')
+  return raw && validLevels.has(raw as LevelFilter) ? (raw as LevelFilter) : '10'
+}
+
+function replaceLogParams(mutate: (params: URLSearchParams) => void): void {
+  const params = new URLSearchParams(window.location.search)
+  mutate(params)
+  navigate(`/logs${params.size ? `?${params}` : ''}`, { replace: true, force: true })
+}
+
 export function LogsPage() {
   const location = useLocation()
   const scope = useMemo(() => new URLSearchParams(location.split('?')[1]), [location])
   const live = useLiveLogs()
   const clear = useClearLogs()
-  const [level, setLevel] = useState<LevelFilter>('10')
-  const [plugin, setPlugin] = useState('*')
-  const [query, setQuery] = useState('')
-  // Logs written while handling one dispatched event (records carry eventId, DESIGN §24.8).
-  useEffect(() => {
-    const query = new URLSearchParams(location.split('?')[1])
-    setPlugin(query.get('plugin') ?? '*')
-  }, [location])
-  const [eventId, setEventId] = useState<string | null>(null)
+  const level = readLevelParam(scope)
+  const plugin = scope.get('plugin') ?? '*'
+  const eventId = scope.get('eventId')
+  const urlQuery = scope.get('q') ?? ''
+  const [query, setQuery] = useState(urlQuery)
+  const prevUrlQuery = useRef(urlQuery)
   const [paused, setPaused] = useState(false)
   const [snapshot, setSnapshot] = useState<LogEntry[] | null>(null)
+  const [confirmClear, setConfirmClear] = useState(false)
   const [stick, setStick] = useState(true)
   const scroller = useRef<HTMLDivElement>(null)
 
+  const setLevel = (next: LevelFilter) =>
+    replaceLogParams((params) => {
+      if (next !== '10') params.set('level', next)
+      else params.delete('level')
+    })
+
+  const setPlugin = (next: string) =>
+    replaceLogParams((params) => {
+      if (next !== '*') params.set('plugin', next)
+      else params.delete('plugin')
+    })
+
+  const setEventId = useCallback(
+    (next: string | null) =>
+      replaceLogParams((params) => {
+        if (next) params.set('eventId', next)
+        else params.delete('eventId')
+      }),
+    [],
+  )
+
+  // Only adopt `q` from the URL when an external navigation or popstate actually changed it.
+  useEffect(() => {
+    if (urlQuery === prevUrlQuery.current) return
+    prevUrlQuery.current = urlQuery
+    setQuery(urlQuery)
+  }, [urlQuery])
+
+  // Debounce syncing the search box into the URL to avoid history rate limits while typing.
+  useEffect(() => {
+    const trimmed = query.trim()
+    if (trimmed === urlQuery) return
+    const timer = window.setTimeout(() => {
+      prevUrlQuery.current = trimmed
+      replaceLogParams((params) => {
+        if (trimmed) params.set('q', trimmed)
+        else params.delete('q')
+      })
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [query, urlQuery])
+
+  useEffect(() => {
+    if (!confirmClear) return
+    const timer = window.setTimeout(() => setConfirmClear(false), 3000)
+    return () => window.clearTimeout(timer)
+  }, [confirmClear])
+
   const source = paused && snapshot ? snapshot : live
+  const pausedNewCount = useMemo(() => {
+    if (!paused || !snapshot) return 0
+    const lastSeq = snapshot.at(-1)?.seq
+    if (lastSeq === undefined) return live.length
+    return live.filter((entry) => entry.seq > lastSeq).length
+  }, [paused, snapshot, live])
   const plugins = useMemo(
     () =>
       [
@@ -104,11 +169,24 @@ export function LogsPage() {
               }}
             >
               {paused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
-              {paused ? '继续' : '暂停'}
+              {paused ? (pausedNewCount > 0 ? `继续 (+${pausedNewCount})` : '继续') : '暂停'}
             </Button>
-            <Button variant="ghost" onClick={clear}>
+            <Button
+              variant={confirmClear ? 'danger' : 'ghost'}
+              onClick={() => {
+                if (source.length === 0) return
+                if (!confirmClear) {
+                  setConfirmClear(true)
+                  return
+                }
+                setConfirmClear(false)
+                setPaused(false)
+                setSnapshot(null)
+                clear()
+              }}
+            >
               <Eraser className="size-3.5" />
-              清空
+              {confirmClear ? '确认清空' : '清空'}
             </Button>
           </>
         }
@@ -125,13 +203,13 @@ export function LogsPage() {
               type="button"
               aria-label="清除来源范围"
               className="rounded p-1 hover:bg-surface-2"
-              onClick={() => {
-                const params = new URLSearchParams(scope)
-                params.delete('connectionId')
-                params.delete('selfId')
-                params.delete('platform')
-                navigate(`/logs${params.size ? `?${params}` : ''}`)
-              }}
+              onClick={() =>
+                replaceLogParams((params) => {
+                  params.delete('connectionId')
+                  params.delete('selfId')
+                  params.delete('platform')
+                })
+              }
             >
               <X className="size-3.5" />
             </button>
@@ -176,6 +254,8 @@ export function LogsPage() {
           placeholder="搜索日志内容"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
+          onClear={() => setQuery('')}
+          clearLabel="清空搜索"
           className="ml-auto w-64"
         />
       </div>
@@ -196,7 +276,9 @@ export function LogsPage() {
               className="h-full"
             />
           ) : (
-            rows.map((record) => <LogRow key={record.seq} record={record} onEvent={setEventId} />)
+            rows.map((record) => (
+              <LogRow key={record.seq} record={record} highlight={query.trim()} onEvent={setEventId} />
+            ))
           )}
         </div>
         <AnimatePresence>
@@ -225,7 +307,7 @@ export function LogsPage() {
         </AnimatePresence>
         {paused && (
           <div className="absolute top-3 right-4 rounded-md bg-warning-soft px-2 py-0.5 font-sans text-[11.5px] font-medium text-warning">
-            已暂停
+            {pausedNewCount > 0 ? `已暂停 · +${pausedNewCount} 条新日志` : '已暂停'}
           </div>
         )}
       </Card>
@@ -262,11 +344,44 @@ function RecordLevel() {
   )
 }
 
+function HighlightedText({ text, query }: { text: string; query: string }) {
+  if (!query) return text
+  const lower = text.toLowerCase()
+  const needle = query.toLowerCase()
+  const parts: { text: string; match: boolean; start: number }[] = []
+  let index = 0
+  while (index < text.length) {
+    const found = lower.indexOf(needle, index)
+    if (found === -1) {
+      parts.push({ text: text.slice(index), match: false, start: index })
+      break
+    }
+    if (found > index) parts.push({ text: text.slice(index, found), match: false, start: index })
+    parts.push({ text: text.slice(found, found + needle.length), match: true, start: found })
+    index = found + needle.length
+  }
+  return (
+    <>
+      {parts.map((part) =>
+        part.match ? (
+          <mark key={part.start} className="rounded bg-warning-soft px-0.5 text-fg">
+            {part.text}
+          </mark>
+        ) : (
+          part.text
+        ),
+      )}
+    </>
+  )
+}
+
 const LogRow = memo(function LogRow({
   record,
+  highlight,
   onEvent,
 }: {
   record: LogEntry
+  highlight: string
   onEvent: (eventId: string) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -308,7 +423,7 @@ const LogRow = memo(function LogRow({
             record.level >= 50 ? 'text-danger' : 'text-fg',
           )}
         >
-          {record.msg}
+          <HighlightedText text={record.msg} query={highlight} />
         </span>
       </button>
       {record.eventId && (

@@ -14,7 +14,7 @@ import {
   softSpring,
 } from '@asabot/panel-ui'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Ban, CheckCircle2, Plus, ShieldCheck, Trash2, User, Users } from 'lucide-react'
+import { Ban, CheckCircle2, Plus, Search, ShieldCheck, Trash2, User, Users } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { type FormEvent, useState } from 'react'
 import { toast } from 'sonner'
@@ -29,6 +29,8 @@ export function AclPage() {
   const client = useQueryClient()
   const acl = useQuery({ queryKey: ['acl'], queryFn: api.acl })
   const [dialog, setDialog] = useState<AccessList | null>(null)
+  const [query, setQuery] = useState('')
+  const [subjectFilter, setSubjectFilter] = useState<'all' | AccessSubject>('all')
 
   const add = useMutation({
     mutationFn: api.addAcl,
@@ -70,9 +72,38 @@ export function AclPage() {
         title="访问控制"
         description="超管始终不受限制。用户和群两个维度分别生效：某一维度的白名单为空时，不限制这个维度。"
       />
+      <div className="mb-3 flex flex-wrap items-center gap-2.5">
+        <Input
+          aria-label="搜索访问控制规则"
+          icon={<Search />}
+          placeholder="搜索用户 ID、群 ID 或平台"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          onClear={() => setQuery('')}
+          clearLabel="清空搜索"
+          className="min-w-[200px] flex-1 sm:max-w-xs"
+        />
+        <Segmented
+          size="sm"
+          value={subjectFilter}
+          onChange={setSubjectFilter}
+          options={[
+            { value: 'all', label: '全部' },
+            { value: 'user', label: '用户' },
+            { value: 'group', label: '群' },
+          ]}
+        />
+      </div>
       <div className="grid gap-3 lg:grid-cols-2">
         {lists.map(({ list, title, description, icon: Icon }) => {
-          const entries = acl.data?.filter((entry) => entry.list === list) ?? []
+          const allEntries = acl.data?.filter((entry) => entry.list === list) ?? []
+          const keyword = query.trim().toLowerCase()
+          const entries = allEntries.filter(
+            (entry) =>
+              (subjectFilter === 'all' || entry.subject === subjectFilter) &&
+              (!keyword || entry.key.toLowerCase().includes(keyword)),
+          )
+          const filteredOut = allEntries.length > 0 && entries.length === 0
           return (
             <Card key={list} className="flex flex-col">
               <CardHeader
@@ -104,7 +135,11 @@ export function AclPage() {
                     <Skeleton className="h-11" />
                   </div>
                 ) : entries.length === 0 ? (
-                  <EmptyState icon={<ShieldCheck />} title="名单为空" className="py-10" />
+                  <EmptyState
+                    icon={<ShieldCheck />}
+                    title={filteredOut ? '没有匹配的条目' : '名单为空'}
+                    className="py-10"
+                  />
                 ) : (
                   <ul>
                     <AnimatePresence initial={false}>

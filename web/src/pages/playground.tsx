@@ -118,6 +118,9 @@ export function PlaygroundPage() {
   const [mentions, setMentions] = useState<string[]>([])
   const [mentionDraft, setMentionDraft] = useState('')
   const [replyTo, setReplyTo] = useState<Entry | null>(null)
+  const [sentHistory, setSentHistory] = useState<string[]>([])
+  const [historyIndex, setHistoryIndex] = useState(-1)
+  const draftBeforeHistory = useRef('')
   const [entries, setEntries] = useState<Entry[]>([])
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -125,6 +128,7 @@ export function PlaygroundPage() {
 
   useEffect(() => {
     if (draft === null) return
+    setHistoryIndex(-1)
     setInput(draft)
     playgroundDraft.set(null)
     inputRef.current?.focus()
@@ -240,6 +244,10 @@ export function PlaygroundPage() {
     ]
     const sourceId = nextId++
     setEntries((list) => [...list, { id: sourceId, from: 'user', time: Date.now(), message, text: content }])
+    if (content) {
+      setSentHistory((list) => (list[0] === content ? list : [content, ...list].slice(0, 50)))
+    }
+    setHistoryIndex(-1)
     setInput('')
     setImage(null)
     setMentions([])
@@ -273,6 +281,45 @@ export function PlaygroundPage() {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault()
       submit()
+      return
+    }
+    if (event.key === 'ArrowUp' && !event.shiftKey && !event.nativeEvent.isComposing) {
+      const target = event.currentTarget
+      const onFirstLine =
+        target.selectionStart === target.selectionEnd &&
+        !target.value.slice(0, target.selectionStart).includes('\n')
+      if (onFirstLine && sentHistory.length > 0) {
+        event.preventDefault()
+        if (historyIndex === -1) draftBeforeHistory.current = input
+        const next = Math.min(historyIndex + 1, sentHistory.length - 1)
+        const nextText = sentHistory[next] ?? ''
+        setHistoryIndex(next)
+        setInput(nextText)
+        const cursor = nextText.includes('\n') ? 0 : nextText.length
+        window.requestAnimationFrame(() => inputRef.current?.setSelectionRange(cursor, cursor))
+      }
+      return
+    }
+    if (
+      event.key === 'ArrowDown' &&
+      !event.shiftKey &&
+      !event.nativeEvent.isComposing &&
+      historyIndex !== -1
+    ) {
+      const target = event.currentTarget
+      const onLastLine =
+        target.selectionStart === target.selectionEnd &&
+        !target.value.slice(target.selectionEnd).includes('\n')
+      if (onLastLine) {
+        event.preventDefault()
+        const next = historyIndex - 1
+        const nextText = next === -1 ? draftBeforeHistory.current : (sentHistory[next] ?? '')
+        setHistoryIndex(next)
+        setInput(nextText)
+        window.requestAnimationFrame(() =>
+          inputRef.current?.setSelectionRange(nextText.length, nextText.length),
+        )
+      }
     }
   }
 
@@ -348,6 +395,55 @@ export function PlaygroundPage() {
                   </motion.div>
                 )}
               </AnimatePresence>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  {
+                    label: '普通成员',
+                    active: mode === 'group' ? !superuser && role === 'member' : !superuser,
+                    apply: () => {
+                      setUserId('10001')
+                      setNickname('测试用户')
+                      setRole('member')
+                      setSuperuser(false)
+                    },
+                  },
+                  ...(mode === 'group'
+                    ? [
+                        {
+                          label: '群管理员',
+                          active: !superuser && role === 'admin',
+                          apply: () => {
+                            setUserId('10002')
+                            setNickname('群管理员')
+                            setRole('admin')
+                            setSuperuser(false)
+                          },
+                        },
+                      ]
+                    : []),
+                  {
+                    label: '超级用户',
+                    active: superuser,
+                    apply: () => {
+                      setUserId('10000')
+                      setNickname('超级管理员')
+                      setRole('owner')
+                      setSuperuser(true)
+                    },
+                  },
+                ].map((preset) => (
+                  <Button
+                    key={preset.label}
+                    type="button"
+                    size="sm"
+                    variant={preset.active ? 'secondary' : 'ghost'}
+                    onClick={preset.apply}
+                    className="h-7 px-2.5 text-[12px]"
+                  >
+                    {preset.label}
+                  </Button>
+                ))}
+              </div>
               <ToggleRow
                 id="pg-superuser"
                 title="超管"
@@ -492,6 +588,7 @@ export function PlaygroundPage() {
                     key={command.path}
                     type="button"
                     onClick={() => {
+                      setHistoryIndex(-1)
                       setInput(`/${command.path} `)
                       inputRef.current?.focus()
                     }}
@@ -598,7 +695,10 @@ export function PlaygroundPage() {
                 rows={1}
                 value={input}
                 placeholder="输入消息，回车发送，Shift + 回车换行；可以直接粘贴图片"
-                onChange={(event) => setInput(event.target.value)}
+                onChange={(event) => {
+                  setHistoryIndex(-1)
+                  setInput(event.target.value)
+                }}
                 onKeyDown={onKeyDown}
                 onPaste={(event) => {
                   const file = [...event.clipboardData.files].find((item) => item.type.startsWith('image/'))

@@ -83,44 +83,132 @@ function BotOverview({ view }: { view: 'bots' | 'connections' }) {
 
 function BotList() {
   const bots = useQuery({ queryKey: ['bots'], queryFn: api.bots })
-  return bots.error ? (
-    <ErrorState error={bots.error} onRetry={() => void bots.refetch()} />
-  ) : !bots.data ? (
-    <Skeleton className="h-48 rounded-xl" />
-  ) : !bots.data.length ? (
-    <Card>
-      <EmptyState
-        icon={<Radio />}
-        title="还没有机器人"
-        description="添加平台连接后，成功登录的机器人会显示在这里。连接失败时可以在“连接”中查看原因。"
-        action={<Button onClick={() => navigate('/bots/connections')}>查看连接</Button>}
-      />
-    </Card>
-  ) : (
-    <div className="grid gap-4 md:grid-cols-2">
-      {bots.data.map((bot) => (
-        <Link to={botPath(bot)} key={`${bot.platform}:${bot.selfId}`} className="block">
-          <Card className="flex items-center gap-4 p-5 transition-colors hover:border-border-strong">
-            <Avatar id={bot.selfId} name={botDisplayName(bot)} src={bot.avatar} size={48} />
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="truncate text-[15px] font-semibold">{botDisplayName(bot)}</span>
-                <Badge
-                  tone={
-                    bot.status === 'online' ? 'success' : bot.status === 'connecting' ? 'warning' : 'neutral'
-                  }
-                  dot
-                >
-                  {bot.status === 'online' ? '在线' : bot.status === 'connecting' ? '连接中' : '离线'}
-                </Badge>
-              </div>
-              <p className="mt-1 text-[12px] text-fg-3">{bot.platform}</p>
-              <p className="mt-0.5 truncate font-mono text-[12px] text-fg-3">{bot.selfId}</p>
+  const [query, setQuery] = useState('')
+  const [status, setStatus] = useState<'all' | 'online' | 'offline'>('all')
+
+  const filtered = useMemo(() => {
+    const list = bots.data ?? []
+    const keyword = query.trim().toLowerCase()
+    return list.filter((bot) => {
+      if (status === 'online' && bot.status !== 'online') return false
+      if (status === 'offline' && bot.status === 'online') return false
+      if (!keyword) return true
+      return (
+        botDisplayName(bot).toLowerCase().includes(keyword) ||
+        bot.selfId.toLowerCase().includes(keyword) ||
+        bot.platform.toLowerCase().includes(keyword)
+      )
+    })
+  }, [bots.data, query, status])
+
+  if (bots.error) return <ErrorState error={bots.error} onRetry={() => void bots.refetch()} />
+  if (!bots.data) return <Skeleton className="h-48 rounded-xl" />
+  if (!bots.data.length) {
+    return (
+      <Card>
+        <EmptyState
+          icon={<Radio />}
+          title="还没有机器人"
+          description="添加平台连接后，成功登录的机器人会显示在这里。连接失败时可以在“连接”中查看原因。"
+          action={
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button variant="primary" onClick={() => navigate('/bots/connections/new')}>
+                <Plus className="size-4" />
+                新建连接
+              </Button>
+              <Button variant="secondary" onClick={() => navigate('/adapters')}>
+                查看适配器
+              </Button>
             </div>
-            <ChevronRight className="size-4 shrink-0 text-fg-3" />
-          </Card>
-        </Link>
-      ))}
+          }
+        />
+      </Card>
+    )
+  }
+
+  const hasFilter = query.trim().length > 0 || status !== 'all'
+
+  return (
+    <div className="space-y-3">
+      {(bots.data.length > 1 || hasFilter) && (
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Input
+            aria-label="搜索机器人"
+            icon={<Search />}
+            placeholder="搜索名称、ID 或平台"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onClear={() => setQuery('')}
+            clearLabel="清空搜索"
+            className="min-w-[200px] flex-1 sm:max-w-xs"
+          />
+          <Segmented
+            size="sm"
+            value={status}
+            onChange={setStatus}
+            options={[
+              { value: 'all', label: '全部' },
+              { value: 'online', label: '在线' },
+              { value: 'offline', label: '离线' },
+            ]}
+          />
+          <span className="ml-auto text-[12px] text-fg-3 tabular">
+            {filtered.length} / {bots.data.length}
+          </span>
+        </div>
+      )}
+      {filtered.length === 0 ? (
+        <Card>
+          <EmptyState
+            icon={<Radio />}
+            title="没有匹配的机器人"
+            action={
+              hasFilter ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setQuery('')
+                    setStatus('all')
+                  }}
+                >
+                  清空筛选
+                </Button>
+              ) : undefined
+            }
+          />
+        </Card>
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2">
+          {filtered.map((bot) => (
+            <Link to={botPath(bot)} key={`${bot.platform}:${bot.selfId}`} className="block">
+              <Card className="flex items-center gap-4 p-5 transition-colors hover:border-border-strong">
+                <Avatar id={bot.selfId} name={botDisplayName(bot)} src={bot.avatar} size={48} />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate text-[15px] font-semibold">{botDisplayName(bot)}</span>
+                    <Badge
+                      tone={
+                        bot.status === 'online'
+                          ? 'success'
+                          : bot.status === 'connecting'
+                            ? 'warning'
+                            : 'neutral'
+                      }
+                      dot
+                    >
+                      {bot.status === 'online' ? '在线' : bot.status === 'connecting' ? '连接中' : '离线'}
+                    </Badge>
+                  </div>
+                  <p className="mt-1 text-[12px] text-fg-3">{bot.platform}</p>
+                  <p className="mt-0.5 truncate font-mono text-[12px] text-fg-3">{bot.selfId}</p>
+                </div>
+                <ChevronRight className="size-4 shrink-0 text-fg-3" />
+              </Card>
+            </Link>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
