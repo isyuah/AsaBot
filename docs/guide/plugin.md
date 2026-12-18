@@ -202,7 +202,32 @@ if (result.status === 'submitted') await session.reply(`${result.value.slot} 点
 
 字段可用 `text`、`number`、`select`、`multiSelect`、`boolean`。`validate` 返回 `true` 或错误提示，支持异步校验。`defaultValue` 在跳过时生效，`retries` 默认 2。文字表单可回复“上一项”“跳过”，最后回复“修改 1”或“确认”。`paginate` 的 `load(cursor, signal)` 返回 `{ items, nextCursor? }`，首次游标为 `undefined`。`carousel` 每次展示一个选项。`menu` 的子项放入 `children`，结果包含标签路径。
 
-`await session.ui.poll({ title, options, multiple: true, allowChange: true, timeout: '5m' })` 创建多人投票。群成员用卡片或“投票 短码 编号”参与，按用户计票。投票可持续到命令结束之后，卸载或重启会结束这次交互，需长期保存的业务记录写入插件存储。
+`await session.ui.poll({ title, options, multiple: true, allowChange: true, timeout: '5m' })` 创建多人投票。群成员用卡片或“投票 短码 编号”参与，按用户计票。投票可持续到命令结束之后，卸载或重启会结束这次交互。
+
+需要跨重启与插件重载的长周期投票或审批流，用 `ctx.interaction(name, handler)` 注册命名持久化交互（与 `ctx.task` 类似，状态与选票保存在 SQLite 中，默认有效 24 小时、最长 30 天）：
+
+```ts
+const approval = ctx.interaction<{ orderId: string }>('deploy-approval', async (event, ic) => {
+  if (event.type === 'submit') {
+    await ic.send(event.value ? `订单 ${event.payload.orderId} 已批准` : `订单 ${event.payload.orderId} 已驳回`)
+  } else if (event.type === 'close' && event.reason === 'expired') {
+    await ic.send(`订单 ${event.payload.orderId} 审批已超时`)
+  }
+})
+
+ctx.command('approve <orderId:string>').action(async ({ session, args }) => {
+  await approval.confirm({
+    session,
+    allowedUsers: ['admin-1'],
+    title: '发布审批',
+    prompt: `确认发布 ${args.orderId}？`,
+    payload: { orderId: args.orderId },
+    timeout: '24h',
+  })
+})
+```
+
+除 `confirm` 外，句柄还支持 `select`、`multiSelect`、`form`（不含函数式 `validate`）、`menu`、`poll`，以及 `get`、`list`、`snapshot`、`close`、`cancel`；在非投票交互的 `submit` 回调里调用 `await ic.update(nextView)` 可流转到下一张持久化卡片。
 
 ### 渐进式回复
 

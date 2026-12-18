@@ -918,6 +918,7 @@ export class PluginManager {
     if (this.configPath) await deleteConfigValue(this.configPath, ['plugins', name])
     delete this.app.config.plugins[name]
     this.app.storage.purgePlugin(name)
+    this.app.dispatcher.interactions.purgePlugin(name)
     this.app.policies.load()
     this.invalidateGroupConfigs(name)
     const path = join(this.app.config.dataDir, 'plugins', name)

@@ -59,10 +59,19 @@ interface ActiveCard {
   keys: string[]
   messageId?: string
   nextEvent?: string
+  persistent?: boolean
+  endsAt?: number
 }
 interface Callback extends Pick<InteractionInput, 'action' | 'data' | 'interactionId' | 'version'> {
   card: ActiveCard
 }
+interface PersistedQQCard {
+  messageId: string
+  endsAt?: number
+  entries: [string, Pick<InteractionInput, 'action' | 'data' | 'interactionId' | 'version'>][]
+}
+const persistedQQKey = 'qq-claw:interactions'
+const maxPersistedQQCards = 2000
 export class QQInteractions implements InteractionProvider {
   readonly #host: AdapterHost
   readonly #client: QQClient
@@ -80,6 +89,58 @@ export class QQInteractions implements InteractionProvider {
     this.#client = client
     this.#selfId = selfId
     this.#withEvent = withEvent
+    this.#loadPersistent()
+  }
+  #loadPersistent() {
+    const saved = this.#host.connection?.store.get<PersistedQQCard[]>(persistedQQKey)
+    if (!Array.isArray(saved)) return
+    const now = Date.now()
+    let pruned = false
+    for (const item of saved) {
+      if (item.endsAt !== undefined && item.endsAt <= now) {
+        pruned = true
+        continue
+      }
+      const card: ActiveCard = {
+        keys: [],
+        messageId: item.messageId,
+        persistent: true,
+        ...(item.endsAt === undefined ? {} : { endsAt: item.endsAt }),
+      }
+      for (const [key, binding] of item.entries) {
+        card.keys.push(key)
+        this.#callbacks.set(key, { ...binding, card })
+      }
+      this.#active.set(item.messageId, card)
+    }
+    if (pruned) this.#savePersistent()
+  }
+  #savePersistent() {
+    const store = this.#host.connection?.store
+    if (!store) return
+    const now = Date.now()
+    const items: PersistedQQCard[] = []
+    for (const [messageId, card] of this.#active) {
+      if (!card.persistent) continue
+      if (card.endsAt !== undefined && card.endsAt <= now) {
+        for (const key of card.keys) this.#callbacks.delete(key)
+        this.#active.delete(messageId)
+        continue
+      }
+      const entries: PersistedQQCard['entries'] = []
+      for (const key of card.keys) {
+        const binding = this.#callbacks.get(key)
+        if (!binding) continue
+        const { card: _card, ...rest } = binding
+        entries.push([key, rest])
+      }
+      items.push({
+        messageId,
+        ...(card.endsAt === undefined ? {} : { endsAt: card.endsAt }),
+        entries,
+      })
+    }
+    store.set(persistedQQKey, items.slice(-maxPersistedQQCards))
   }
   canPresent = canPresent
   present(session: Session, card: InteractionCard) {
@@ -96,9 +157,14 @@ export class QQInteractions implements InteractionProvider {
     if (!active) return
     for (const key of active.keys) this.#callbacks.delete(key)
     this.#active.delete(id)
+    if (active.persistent) this.#savePersistent()
   }
   async #render(session: Session, card: InteractionCard, previous?: string) {
-    const active: ActiveCard = { keys: [] }
+    const active: ActiveCard = {
+      keys: [],
+      ...(card.persistent ? { persistent: true } : {}),
+      ...(card.endsAt === undefined ? {} : { endsAt: card.endsAt }),
+    }
     const buttons: ReturnType<typeof button>[] = []
     const add = (label: string, action: string, data?: unknown) => {
       const key = `asa:${randomUUID()}`
@@ -123,14 +189,15 @@ export class QQInteractions implements InteractionProvider {
         )
       const event = previous ? this.#active.get(previous)?.nextEvent : undefined
       const sent = await (event ? this.#withEvent(session, event, send) : send())
-      if (!card.closed && (!previous || this.#active.has(previous))) {
+      if (!card.closed && (!previous || this.#active.has(previous) || card.persistent)) {
         active.messageId = sent.messageId
         this.#active.set(sent.messageId, active)
+        if (card.persistent) this.#savePersistent()
       }
       return sent
     } finally {
       if (!active.messageId) for (const key of active.keys) this.#callbacks.delete(key)
-      if (previous) this.#remove(previous)
+      if (previous && previous !== active.messageId) this.#remove(previous)
     }
   }
 

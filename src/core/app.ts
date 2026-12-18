@@ -173,6 +173,18 @@ export class App implements AdapterHost {
       (work) => this.businessEvents.runDetached(work),
     )
     this.plugins = new PluginManager(this, options.configPath, options.packages)
+    this.dispatcher.interactions.attachStorage(this.storage)
+    this.dispatcher.interactions.setBotResolver((target) =>
+      this.bots
+        .list()
+        .find(
+          (item) =>
+            item.status === 'online' &&
+            item.platform === target.platform &&
+            (target.selfId === undefined || item.selfId === target.selfId),
+        ),
+    )
+    this.dispatcher.interactions.setDetachedRunner((work) => this.businessEvents.runDetached(work))
     this.dispatcher.interactions.setPluginSignalResolver((owner) => this.plugins.lifecycleSignal(owner))
     this.dispatcher.interactions.setEnabledFilter((owner, target) => {
       if (!target.selfId) return false
@@ -442,6 +454,7 @@ export class App implements AdapterHost {
     this.policies.load()
     try {
       this.tasks.recover()
+      this.dispatcher.interactions.recover()
       await this.plugins.start()
       this.policies.captureExistingDefaults(this.plugins.list().map(({ name }) => name))
     } catch (error) {
@@ -463,6 +476,7 @@ export class App implements AdapterHost {
       await this.startServerIfNeeded()
       await this.plugins.watch()
       this.tasks.start()
+      this.dispatcher.interactions.startPersistent()
     } catch (error) {
       await this.stop()
       throw error

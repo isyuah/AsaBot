@@ -29,6 +29,7 @@ import type {
   RequestEvent,
 } from '../event/index.ts'
 import type { BotIdentity } from '../identity.ts'
+import type { PersistentInteractionHandle, PersistentInteractionHandler } from '../interaction/types.ts'
 import type { Sendable } from '../message/index.ts'
 import { Scheduler } from '../scheduler.ts'
 import type { KVStore } from '../storage/index.ts'
@@ -438,6 +439,20 @@ export class Context<Config = undefined> {
   task<T>(name: string, handler: TaskHandler<T>, options?: TaskRegistrationOptions): TaskHandle<T> {
     this.assertActive()
     return this.tasks.register(name, handler, options)
+  }
+  /** 注册可持久化的跨平台交互（审批、表单、菜单、长周期投票）；状态存入 SQLite，跨重启与插件重载恢复。 */
+  interaction<Payload = unknown>(
+    name: string,
+    handler: PersistentInteractionHandler<Payload>,
+  ): PersistentInteractionHandle<Payload> {
+    this.assertActive()
+    return this.app.dispatcher.interactions.registerPersistent(
+      this.owner,
+      name,
+      handler,
+      this.controller.signal,
+      () => this.assertActive(),
+    )
   }
 
   /** 在插件 setup 成功后激活持久化任务。 */

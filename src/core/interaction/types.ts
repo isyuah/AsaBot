@@ -1,5 +1,7 @@
 import type { SendResult } from '../bot.ts'
 import type { Session } from '../event/types.ts'
+import type { ActorIdentity } from '../identity.ts'
+import type { Sendable } from '../message/index.ts'
 import type { Target } from '../target.ts'
 
 export type UiTerminalStatus = 'cancelled' | 'expired' | 'replaced' | 'invalid'
@@ -210,6 +212,8 @@ export interface InteractionCard {
   actions: readonly { id: string; label: string }[]
   endsAt?: number
   closed?: boolean
+  /** 标记由 SQLite 持久化的长周期交互卡片，供需要持久化按钮短键映射的适配器使用。 */
+  persistent?: boolean
 }
 
 export interface InteractionProvider {
@@ -269,4 +273,153 @@ export interface InteractionRuntime {
     provider: InteractionProvider | undefined,
     options: UiPollOptions<Value>,
   ): Promise<UiPollHandle<Value>>
+}
+
+export type PersistentInteractionKind = 'confirm' | 'select' | 'multiSelect' | 'form' | 'menu' | 'poll'
+export type PersistentInteractionState = 'active' | 'completed' | 'cancelled' | 'expired'
+
+interface PersistentFormFieldBase<Value> {
+  label: string
+  required?: boolean
+  defaultValue?: Value
+}
+
+export type PersistentFormField<Value = unknown> =
+  | (PersistentFormFieldBase<string> & { type: 'text'; multiline?: boolean; placeholder?: string })
+  | (PersistentFormFieldBase<number> & { type: 'number'; min?: number; max?: number; placeholder?: string })
+  | (PersistentFormFieldBase<boolean> & { type: 'boolean' })
+  | (PersistentFormFieldBase<Value> & { type: 'select'; options: readonly UiOption<Value>[] })
+  | (PersistentFormFieldBase<readonly Value[]> & {
+      type: 'multiSelect'
+      options: readonly UiOption<Value>[]
+      min?: number
+      max?: number
+    })
+
+export type PersistentFormFields = Record<string, PersistentFormField<unknown>>
+
+export type PersistentTargetOptions<Payload = unknown> = (
+  | {
+      session: Session
+      target?: never
+      creatorUserId?: string
+    }
+  | {
+      session?: never
+      target: Target | string
+      creatorUserId?: string
+    }
+) & {
+  allowedUsers?: readonly string[]
+  payload?: Payload
+  timeout?: string | number
+}
+
+export interface PersistentInteractionRecord<Payload = unknown> {
+  readonly id: string
+  readonly plugin: string
+  readonly name: string
+  readonly kind: PersistentInteractionKind
+  readonly code?: string
+  readonly target: Target & { selfId: string }
+  readonly creatorUserId: string
+  readonly allowedUsers?: readonly string[]
+  readonly messageId?: string
+  readonly version: number
+  readonly payload: Payload
+  readonly state: PersistentInteractionState
+  readonly endsAt: number
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly poll?: UiPollSnapshot<unknown>
+}
+
+export type PersistentInteractionEvent<Payload = unknown> =
+  | {
+      readonly type: 'submit'
+      readonly interaction: PersistentInteractionRecord<Payload>
+      readonly payload: Payload
+      readonly actor: ActorIdentity
+      readonly value: unknown
+      readonly eventId: string
+    }
+  | {
+      readonly type: 'vote'
+      readonly interaction: PersistentInteractionRecord<Payload>
+      readonly payload: Payload
+      readonly actor: ActorIdentity
+      readonly snapshot: UiPollSnapshot<unknown>
+      readonly eventId: string
+    }
+  | {
+      readonly type: 'close'
+      readonly interaction: PersistentInteractionRecord<Payload>
+      readonly payload: Payload
+      readonly reason: 'closed' | 'expired' | 'cancelled'
+      readonly actor?: ActorIdentity
+      readonly snapshot?: UiPollSnapshot<unknown>
+    }
+
+export interface PersistentInteractionContext {
+  readonly signal: AbortSignal
+  send(content: Sendable): Promise<SendResult>
+  /**
+   * 推进非 poll 持久交互到新视图并保持 active 状态；submit 回调中未调用 update 时交互会自动完成并关闭卡片。
+   */
+  update(view: Exclude<InteractionView, { kind: 'poll' | 'paginate' }>): Promise<void>
+}
+
+export type PersistentInteractionHandler<Payload = unknown> = (
+  event: PersistentInteractionEvent<Payload>,
+  context: PersistentInteractionContext,
+) => unknown | Promise<unknown>
+
+export interface PersistentInteractionHandle<Payload = unknown> {
+  confirm(
+    options: PersistentTargetOptions<Payload> & { title: string; prompt?: string },
+  ): Promise<PersistentInteractionRecord<Payload>>
+  select<Value>(
+    options: PersistentTargetOptions<Payload> & {
+      title: string
+      prompt?: string
+      options: readonly UiOption<Value>[]
+    },
+  ): Promise<PersistentInteractionRecord<Payload>>
+  multiSelect<Value>(
+    options: PersistentTargetOptions<Payload> & {
+      title: string
+      prompt?: string
+      options: readonly UiOption<Value>[]
+      min?: number
+      max?: number
+    },
+  ): Promise<PersistentInteractionRecord<Payload>>
+  form(
+    options: PersistentTargetOptions<Payload> & {
+      title: string
+      description?: string
+      fields: PersistentFormFields
+      retries?: number
+    },
+  ): Promise<PersistentInteractionRecord<Payload>>
+  menu<Value>(
+    options: PersistentTargetOptions<Payload> & {
+      title: string
+      items: readonly UiMenuItem<Value>[]
+    },
+  ): Promise<PersistentInteractionRecord<Payload>>
+  poll<Value>(
+    options: PersistentTargetOptions<Payload> & {
+      title: string
+      prompt?: string
+      options: readonly UiOption<Value>[]
+      multiple?: boolean
+      allowChange?: boolean
+    },
+  ): Promise<PersistentInteractionRecord<Payload>>
+  get(id: string): PersistentInteractionRecord<Payload> | undefined
+  list(filter?: { state?: PersistentInteractionState }): PersistentInteractionRecord<Payload>[]
+  snapshot(id: string): UiPollSnapshot<unknown> | undefined
+  close(id: string): Promise<PersistentInteractionRecord<Payload> | undefined>
+  cancel(id: string): Promise<PersistentInteractionRecord<Payload> | undefined>
 }

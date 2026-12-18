@@ -175,11 +175,26 @@ export class VirtualBot implements Bot {
         })
         return { messageId }
       },
-      update: async (_session, messageId, card) => {
-        const active = this.interactions.get(card.id)
-        if (!active) throw new Error(`虚拟交互 ${card.id} 已结束`)
-        active.card = card
-        active.closed = card.closed ?? false
+      update: async (session, messageId, card) => {
+        let active = this.interactions.get(card.id)
+        if (!active) {
+          if (!card.persistent) throw new Error(`虚拟交互 ${card.id} 已结束`)
+          active = {
+            session: {
+              target: session.target,
+              platform: session.platform,
+              selfId: session.selfId,
+              userId: session.userId,
+            },
+            card,
+            messageId,
+            closed: card.closed ?? false,
+          }
+          this.interactions.set(card.id, active)
+        } else {
+          active.card = card
+          active.closed = card.closed ?? false
+        }
         this.recordAction('interaction.update', { interactionId: card.id, card })
         return { messageId }
       },
