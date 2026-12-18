@@ -125,10 +125,13 @@ describe('task reliability', () => {
     storage.open()
     storage.close()
     const db = new DatabaseSync(join(dataDir, 'asabot.db'))
-    db.exec(`DROP TABLE task_plan_requests;
+    db.exec(`DROP TABLE interaction_events;
+      DROP TABLE interaction_votes;
+      DROP TABLE interactions;
+      DROP TABLE task_plan_requests;
       DROP TABLE task_plan_skips;
       DROP TABLE task_plans;
-      DELETE FROM plugin_tables WHERE table_name IN ('task_plan_requests','task_plan_skips','task_plans');`)
+      DELETE FROM plugin_tables WHERE table_name IN ('interaction_events','interaction_votes','interactions','task_plan_requests','task_plan_skips','task_plans');`)
     db.exec(
       "DROP TABLE bot_admins; DROP TABLE plugin_bot_policy; DROP TABLE bot_plugin_defaults; DROP TABLE bot_accounts; DELETE FROM plugin_tables WHERE table_name IN ('bot_admins', 'plugin_bot_policy', 'bot_plugin_defaults', 'bot_accounts'); DROP TABLE task_attempts; DROP TABLE tasks; DELETE FROM plugin_tables WHERE table_name IN ('tasks', 'task_attempts'); DROP TABLE plugin_credentials; DELETE FROM plugin_tables WHERE table_name = 'plugin_credentials'; CREATE TABLE scheduled_tasks (plugin TEXT, name TEXT, key TEXT, run_at INTEGER, payload TEXT, PRIMARY KEY (plugin,name,key)); INSERT INTO plugin_tables VALUES ('core', 'scheduled_tasks'); UPDATE migrations SET version = 4 WHERE plugin = 'core';",
     )

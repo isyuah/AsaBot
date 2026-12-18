@@ -1495,7 +1495,7 @@ type HttpInit = RequestInit & { timeout?: Duration; proxy?: boolean | string; ma
 
 - 业务事件在单个 App 内投递，重启后由插件从持久业务记录对账。监听器超时与取消通过 `AbortSignal` 协作，执行外部副作用前应检查信号。
 
-- 交互实例、游标和选票驻留内存。插件重载与进程重启会使旧操作失效。平台不支持编辑时，原卡片可能仍可见，由核心拒绝过期操作。企微表单卡片限三个布尔或单选字段，其他字段走文字问答。
+- 临时 `session.ui` 交互实例、游标和选票驻留内存，插件重载与进程重启会使旧操作失效；需要跨重启与插件重载恢复的长周期投票或审批流，请使用 `ctx.interaction(name, handler)` 持久化交互。平台不支持编辑时，原卡片可能仍可见，由核心拒绝过期操作。企微表单卡片限三个布尔或单选字段，其他字段走文字问答。
 
 ### 跨平台交互组件
 
@@ -1578,3 +1578,12 @@ type HttpInit = RequestInit & { timeout?: Duration; proxy?: boolean | string; ma
 - 企业微信按入站回调的绑定目标在同一流式 ID 下提交文本快照并预留时间发送结束帧；回复窗口失效时结束，不转为主动推送。飞书首帧发送引用原消息并固定目标话题，后续文本或卡片编辑同一消息。微信 ClawBot 按用户合并输入状态持有者，仅最后一个句柄结束时清除状态，最终正文只发送一次。OneBot、虚拟默认能力及无原生更新平台使用最终回复。
 - 初次原生投递前若返回确定的 `DELIVERY_UNSUPPORTED/not_sent`，框架关闭该通道并按常规回复重试。首帧确认、未知结果或任何已显示内容后不更换通道。后续错误保留 `DeliveryError` 的 `not_sent`、`unknown` 或 `partial` 分类。飞书编辑的最终消息历史只记录最后成功正文，企微流最终帧只计一条出站消息，中间更新用于调试操作而不生成重复历史项。
 - `ctx.beforeSend(fn, { progress: true })` 声明钩子理解 `OutgoingMessage.stage` 的 `update` 与 `finish` 阶段。此钩子可以转换快照或拦截更新，接管 Delivery 的结果只用于 `finish`。普通 `beforeSend` 钩子参与最终回退路径。
+
+## 持久化交互
+
+- `ctx.interaction<Payload>(name, handler)` 为长周期审批、表单、菜单和投票提供可选的 SQLite 持久化层，与 `ctx.task` 保持同一命名处理器范式；临时 `session.ui` 仍驻留内存，不引入额外写入开销。
+- SQLite 新增 `interactions`、`interaction_votes` 和 `interaction_events` 三张表，保存交互视图、结构化配置、纯 JSON `payload`（上限 64 KiB）、投票短码、逐用户选票和幂等事件去重记录；清理插件数据时一并清除。
+- 持久化交互默认有效期 24 小时、最长 30 天，不受 `dispatch.maxPromptTimeout` 限制。支持 `confirm`、`select`、`multiSelect`、`form`（不含自定义函数校验，兼容原生卡片与纯文本逐项续填）、`menu`（跨重启保留导航栈）和 `poll`，并提供 `get`、`list`、`snapshot`、`close`、`cancel` 管理接口。
+- 进程停机或插件卸载时不销毁活跃持久交互，仅清理内存定时器；`App.start()` 先 `recover()` 加载活跃索引，在插件注册同名处理器和连接上线后通过 `startPersistent()` 恢复定时器并对停机期间已到期的条目补做 `expired` 结算。
+- 非投票交互的 `submit` 回调支持 `context.update(nextView)` 推进到下一张持久卡片并递增版本；未调用 `update()` 且成功返回时自动标记为 `completed` 并关闭卡片。回调抛出非中止异常时保持 `active` 以便重试。
+- `InteractionCard.persistent` 标记持久化卡片；飞书、Discord、企业微信回调载荷无状态天然支持跨重启，Telegram 和 QQ Claw 通过 `host.connection.store` 有界持久化带该标记的短键映射，关闭或过期时自动清理。

@@ -103,7 +103,19 @@ interface ActiveKeyboard {
   entries: ReturnType<typeof keyboard>['entries']
   thread: MessageTarget['thread']
   messageId?: string
+  persistent?: boolean
+  endsAt?: number
 }
+
+interface PersistedTelegramKeyboard {
+  messageId: string
+  entries: [string, ReturnType<typeof keyboard>['entries'] extends Map<string, infer V> ? V : never][]
+  thread?: MessageTarget['thread']
+  endsAt?: number
+}
+
+const persistedKeyboardsKey = 'telegram:interactions'
+const maxPersistedKeyboards = 2000
 
 export class TelegramBotImpl implements TelegramBot {
   readonly platform = platform
@@ -124,6 +136,49 @@ export class TelegramBotImpl implements TelegramBot {
     this.nickname = nameOf(self)
     this.#host = host
     this.#client = client
+    this.#loadPersistentKeyboards()
+  }
+
+  #loadPersistentKeyboards(): void {
+    const saved = this.#host.connection?.store.get<PersistedTelegramKeyboard[]>(persistedKeyboardsKey)
+    if (!Array.isArray(saved)) return
+    const now = Date.now()
+    let pruned = false
+    for (const item of saved) {
+      if (item.endsAt !== undefined && item.endsAt <= now) {
+        pruned = true
+        continue
+      }
+      this.#keyboards.set(item.messageId, {
+        entries: new Map(item.entries),
+        thread: item.thread,
+        messageId: item.messageId,
+        persistent: true,
+        ...(item.endsAt === undefined ? {} : { endsAt: item.endsAt }),
+      })
+    }
+    if (pruned) this.#savePersistentKeyboards()
+  }
+
+  #savePersistentKeyboards(): void {
+    const store = this.#host.connection?.store
+    if (!store) return
+    const now = Date.now()
+    const items: PersistedTelegramKeyboard[] = []
+    for (const [messageId, active] of this.#keyboards) {
+      if (!active.persistent) continue
+      if (active.endsAt !== undefined && active.endsAt <= now) {
+        this.#keyboards.delete(messageId)
+        continue
+      }
+      items.push({
+        messageId,
+        entries: [...active.entries.entries()],
+        ...(active.thread === undefined ? {} : { thread: active.thread }),
+        ...(active.endsAt === undefined ? {} : { endsAt: active.endsAt }),
+      })
+    }
+    store.set(persistedKeyboardsKey, items.slice(-maxPersistedKeyboards))
   }
 
   get status() {
@@ -314,16 +369,29 @@ export class TelegramBotImpl implements TelegramBot {
   interactionProvider(): InteractionProvider {
     const render = async (session: Session, card: InteractionCard, existing?: string) => {
       const { text, entries, reply_markup } = keyboard(card)
-      if (card.closed && existing) this.#keyboards.delete(existing)
+      const previous = existing ? this.#keyboards.get(existing) : undefined
+      if (card.closed && existing) {
+        this.#keyboards.delete(existing)
+        if (previous?.persistent || card.persistent) this.#savePersistentKeyboards()
+      }
       // A callback can arrive on the polling connection before the send/edit response.
-      const active = { entries, thread: session.target.thread, messageId: existing }
+      const active: ActiveKeyboard = {
+        entries,
+        thread: session.target.thread,
+        ...(existing === undefined ? {} : { messageId: existing }),
+        ...(card.persistent ? { persistent: true } : {}),
+        ...(card.endsAt === undefined ? {} : { endsAt: card.endsAt }),
+      }
       for (const key of entries.keys()) this.#pendingButtons.set(key, active)
       try {
         const result = existing
           ? await this.#write(session.target, text, existing, reply_markup)
           : await session.send({ type: 'telegram:keyboard', data: { text, reply_markup } })
-        if (!card.closed && (!existing || this.#keyboards.has(existing)))
+        if (!card.closed && (!existing || this.#keyboards.has(existing) || card.persistent)) {
+          active.messageId = result.messageId
           this.#keyboards.set(result.messageId, active)
+          if (card.persistent) this.#savePersistentKeyboards()
+        }
         return result
       } finally {
         for (const key of entries.keys()) this.#pendingButtons.delete(key)
@@ -334,7 +402,9 @@ export class TelegramBotImpl implements TelegramBot {
       present: (session, card) => render(session, card),
       update: (session, id, card) => render(session, card, id),
       close: async (_session, id) => {
+        const existing = this.#keyboards.get(id)
         this.#keyboards.delete(id)
+        if (existing?.persistent) this.#savePersistentKeyboards()
         if (this.#client.signal.aborted) return
         await this.#host.invokeApi(
           { bot: this, method: 'telegram.closeKeyboard', args: [id] },

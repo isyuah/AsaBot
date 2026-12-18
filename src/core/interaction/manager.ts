@@ -1,15 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import type { Logger } from 'pino'
+import type { Bot } from '../bot.ts'
 import type { Config } from '../config/schema.ts'
 import type { ActivityTracker } from '../dispatch/activity.ts'
 import { scheduleTimeout } from '../dispatch/timer.ts'
 import { dispatchContext } from '../dispatch/trace.ts'
 import type { Session } from '../event/types.ts'
 import { pluginExecution } from '../plugin/execution.ts'
+import type { Storage } from '../storage/index.ts'
 import type { Target } from '../target.ts'
 import { abortable } from '../utils/abort.ts'
 import { parseDuration } from '../utils/duration.ts'
 import { LruSet } from '../utils/lru.ts'
+import { PersistentInteractionManager } from './persistent.ts'
+import { actionIds, pollCode, sameTarget, textScope } from './shared.ts'
 import { pollPrompt } from './text.ts'
 import type {
   InteractionCard,
@@ -20,6 +24,8 @@ import type {
   InteractionStart,
   InteractionView,
   InteractionWaitHooks,
+  PersistentInteractionHandle,
+  PersistentInteractionHandler,
   UiOptions,
   UiPollHandle,
   UiPollOptions,
@@ -82,80 +88,10 @@ interface ActivePoll<Value = unknown> {
   resolve(snapshot: UiPollSnapshot<Value>): void
 }
 
-function actionIds(view: InteractionView): InteractionCard['actions'] {
-  switch (view.kind) {
-    case 'confirm':
-      return [
-        { id: 'yes', label: '是' },
-        { id: 'no', label: '否' },
-        { id: 'cancel', label: '取消' },
-      ]
-    case 'select':
-      return [
-        ...view.options.map((option) => ({ id: `select:${option.id}`, label: option.label })),
-        { id: 'cancel', label: '取消' },
-      ]
-    case 'multiSelect':
-      return [
-        { id: 'submit', label: '提交选择' },
-        { id: 'cancel', label: '取消' },
-      ]
-    case 'form':
-      return [
-        { id: 'submit', label: '提交' },
-        { id: 'cancel', label: '取消' },
-      ]
-    case 'paginate':
-      return [
-        ...(view.hasPrevious ? [{ id: 'previous', label: '上一页' }] : []),
-        ...(view.hasNext ? [{ id: 'next', label: '下一页' }] : []),
-        ...view.options.map((option) => ({ id: `select:${option.id}`, label: option.label })),
-        { id: 'cancel', label: '取消' },
-      ]
-    case 'menu':
-      return [
-        ...(view.path.length ? [{ id: 'back', label: '返回' }] : []),
-        ...view.items.map((item) => ({ id: `select:${item.id}`, label: item.label })),
-        { id: 'cancel', label: '取消' },
-      ]
-    case 'poll':
-      return [
-        { id: 'vote', label: '投票' },
-        { id: 'close', label: '结束投票' },
-      ]
-  }
-}
-
-function sameTarget(left: Target, right: Target): boolean {
-  return (
-    left.platform === right.platform &&
-    left.selfId === right.selfId &&
-    left.type === right.type &&
-    left.id === right.id &&
-    left.thread?.id === right.thread?.id &&
-    left.thread?.rootMessageId === right.thread?.rootMessageId
-  )
-}
-
-function textScope(target: Target, userId: string): string {
-  return JSON.stringify([
-    target.platform,
-    target.selfId,
-    target.type,
-    target.id,
-    target.thread?.id,
-    target.thread?.rootMessageId,
-    userId,
-  ])
-}
-
-function pollCode(interactionId: string): string {
-  return interactionId.slice('asabot-'.length).replaceAll('-', '').slice(0, 8).toLowerCase()
-}
-
 export class InteractionManager implements InteractionRuntime {
   readonly defaultTimeout: number
   readonly maxTimeout: number
+  readonly persistent: PersistentInteractionManager
   private readonly logger: Logger
   private readonly activity: ActivityTracker
   private readonly active = new Map<string, ActiveInteraction>()
@@ -173,10 +109,46 @@ export class InteractionManager implements InteractionRuntime {
     this.maxTimeout = config.dispatch.maxPromptTimeout
     this.logger = logger
     this.activity = activity
+    this.persistent = new PersistentInteractionManager(logger, shutdown, activity, this)
     shutdown.addEventListener('abort', () => {
+      this.persistent.stop()
       for (const interaction of this.active.values()) this.finish(interaction, 'cancelled')
       for (const poll of this.polls.values()) void this.trackPollWork(this.finishPoll(poll))
     })
+  }
+
+  attachStorage(storage: Storage): void {
+    this.persistent.attachStorage(storage)
+  }
+
+  setBotResolver(resolve: (target: Target) => Bot | undefined): void {
+    this.persistent.setBotResolver(resolve)
+  }
+
+  setDetachedRunner(run: (work: () => void) => void): void {
+    this.persistent.setDetachedRunner(run)
+  }
+
+  recover(): void {
+    this.persistent.recover()
+  }
+
+  startPersistent(): void {
+    this.persistent.start()
+  }
+
+  purgePlugin(plugin: string): void {
+    this.persistent.purgePlugin(plugin)
+  }
+
+  registerPersistent<Payload = unknown>(
+    plugin: string,
+    name: string,
+    handler: PersistentInteractionHandler<Payload>,
+    signal: AbortSignal,
+    assertActive: () => void,
+  ): PersistentInteractionHandle<Payload> {
+    return this.persistent.register(plugin, name, handler, signal, assertActive)
   }
 
   setPluginSignalResolver(resolve: (owner: string) => AbortSignal | undefined): void {
@@ -185,6 +157,7 @@ export class InteractionManager implements InteractionRuntime {
 
   setEnabledFilter(enabled: (owner: string, target: Target) => boolean): void {
     this.enabled = enabled
+    this.persistent.setEnabledFilter(enabled)
   }
 
   setPromptReplacer(replace: (session: Session, scope: 'user' | 'channel') => void): void {
@@ -388,21 +361,18 @@ export class InteractionManager implements InteractionRuntime {
         )
       return 'handled'
     }
+    const persistent = this.persistent.handle(input)
+    if (persistent !== false) return persistent
     return input.interactionId.startsWith('asabot-') || this.closed.has(input.interactionId) ? 'stale' : false
   }
 
   consumeText(session: Session): { owner: string; settled: Promise<void> } | undefined {
     const match = /^(?:投票|vote)\s+([\da-f]{8})\s+([\d\s,，、]+)$/i.exec(session.text.trim())
-    if (!match) return this.consumeInteractionText(session)
+    if (!match) return this.consumeInteractionText(session) ?? this.persistent.consumeText(session)
     const id = this.pollCodes.get(match[1]?.toLowerCase() ?? '')
     const poll = id === undefined ? undefined : this.polls.get(id)
-    if (
-      !poll ||
-      !sameTarget(poll.target, session.target) ||
-      poll.closed ||
-      poll.closing ||
-      Date.now() >= poll.endsAt
-    )
+    if (!poll) return this.persistent.consumeText(session)
+    if (!sameTarget(poll.target, session.target) || poll.closed || poll.closing || Date.now() >= poll.endsAt)
       return undefined
     if (!this.enabled(poll.owner, session.target)) {
       void this.finishPoll(poll)
@@ -453,7 +423,7 @@ export class InteractionManager implements InteractionRuntime {
     )
     let id = `asabot-${randomUUID()}`
     let code = pollCode(id)
-    while (this.pollCodes.has(code)) {
+    while (this.pollCodes.has(code) || this.persistent.hasActiveCode(code)) {
       id = `asabot-${randomUUID()}`
       code = pollCode(id)
     }

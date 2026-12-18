@@ -1,5 +1,6 @@
 import { DeliveryAttempt } from './delivery.ts'
 import { UnsupportedError } from './errors.ts'
+import type { InteractionProvider } from './interaction/types.ts'
 import type { Message, Sendable, TextStyle } from './message/index.ts'
 
 /** 机器人原生支持的消息段、文本样式和 API 操作。 */
@@ -155,6 +156,8 @@ export interface Bot {
   call(action: string, params?: Record<string, unknown>): Promise<unknown>
   /** 获取用户头像地址；不可用时返回 undefined，部分平台不提供此方法。 */
   getAvatarUrl?(userId: string): string | undefined
+  /** 返回原生交互卡片渲染器；平台不支持交互卡片时可不实现或返回 undefined。 */
+  interactionProvider?(): InteractionProvider | undefined
 }
 
 /** 按完整会话目标发送，话题发送失败时不会回落到所在群聊或私聊。 */

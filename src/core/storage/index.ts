@@ -118,6 +118,52 @@ const coreMigrations: Migration[] = [
   CREATE UNIQUE INDEX tasks_plan_auto ON tasks(plan_id,scheduled_at) WHERE trigger='automatic';
   CREATE INDEX tasks_plan_state ON tasks(plan_id,state,created_at);
   CREATE INDEX tasks_handler_due ON tasks(plugin,name,next_run_at,created_at) WHERE state IN ('pending','retry_wait');`,
+  `CREATE TABLE interactions (
+    id TEXT PRIMARY KEY,
+    plugin TEXT NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    code TEXT,
+    target TEXT NOT NULL,
+    creator_user_id TEXT NOT NULL,
+    allowed_users TEXT,
+    message_id TEXT,
+    version INTEGER NOT NULL DEFAULT 0,
+    view TEXT NOT NULL,
+    config TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    state TEXT NOT NULL,
+    close_reason TEXT,
+    close_actor TEXT,
+    close_notified INTEGER NOT NULL DEFAULT 0,
+    ends_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX interactions_plugin_state ON interactions(plugin, name, state, ends_at);
+  CREATE INDEX interactions_active_ends ON interactions(state, ends_at);
+  CREATE INDEX interactions_pending_close ON interactions(close_notified, state) WHERE state <> 'active' AND close_notified = 0;
+  CREATE UNIQUE INDEX interactions_active_code ON interactions(code) WHERE state = 'active' AND code IS NOT NULL;
+  CREATE TABLE interaction_votes (
+    interaction_id TEXT NOT NULL,
+    plugin TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    option_ids TEXT NOT NULL,
+    submitted_at INTEGER NOT NULL,
+    PRIMARY KEY (interaction_id, user_id),
+    FOREIGN KEY (interaction_id) REFERENCES interactions(id) ON DELETE CASCADE
+  );
+  CREATE INDEX interaction_votes_plugin ON interaction_votes(plugin);
+  CREATE TABLE interaction_events (
+    interaction_id TEXT NOT NULL,
+    plugin TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (interaction_id, event_id),
+    FOREIGN KEY (interaction_id) REFERENCES interactions(id) ON DELETE CASCADE
+  );
+  CREATE INDEX interaction_events_plugin ON interaction_events(plugin);`,
 ]
 
 /** SQLite 存储及插件状态、迁移和访问控制管理器。 */
@@ -193,7 +239,12 @@ export class Storage {
         // A failed sweep (e.g. database busy) must not escape as an uncaught exception and stop the process;
         // expired rows are also removed lazily on read, so the next sweep can simply retry.
         try {
-          db.prepare('DELETE FROM kv WHERE expires_at IS NOT NULL AND expires_at <= ?').run(Date.now())
+          const now = Date.now()
+          db.prepare('DELETE FROM kv WHERE expires_at IS NOT NULL AND expires_at <= ?').run(now)
+          db.prepare(
+            `DELETE FROM interaction_events
+             WHERE interaction_id IN (SELECT id FROM interactions WHERE state <> 'active' AND updated_at <= ?)`,
+          ).run(now - 7 * 24 * 60 * 60_000)
         } catch (error) {
           this.logger?.warn({ err: error }, 'Expired KV sweep failed')
         }
@@ -372,6 +423,9 @@ export class Storage {
         'plugin_group_config',
         'plugin_bot_policy',
         'plugin_credentials',
+        'interaction_events',
+        'interaction_votes',
+        'interactions',
         'task_attempts',
         'task_plan_requests',
         'task_plan_skips',

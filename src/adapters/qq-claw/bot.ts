@@ -8,6 +8,7 @@ import { dispatchContext } from '../../core/dispatch/trace.ts'
 import { NotConnectedError, UnsupportedError } from '../../core/errors.ts'
 import type { AnyEvent, Session } from '../../core/event/index.ts'
 import type { ProgressProvider } from '../../core/event/progress.ts'
+import type { InteractionProvider } from '../../core/interaction/types.ts'
 import { type Message, normalizeSendable, type Sendable, seg } from '../../core/message/index.ts'
 import { LruSet } from '../../core/utils/lru.ts'
 import { classifySend, type QQClient } from './client.ts'
@@ -119,6 +120,9 @@ export class QQBotImpl extends QQGroups implements QQClawBot {
   }
   get avatar() {
     return this.#profile.avatar
+  }
+  interactionProvider(): InteractionProvider | undefined {
+    return this.capabilities.actions.includes('interaction.cards') ? this.interactions : undefined
   }
   get botId() {
     return this.#profile.id

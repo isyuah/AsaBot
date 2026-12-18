@@ -448,6 +448,8 @@ ctx.command('inspect <image:image>').action(async ({ session, args, signal }) =>
 
 单人组件接受 `timeout`、`signal` 和 `allowedUsers`。默认由发起者操作。`status === 'submitted'` 时读取 `value`、`actor` 和 `interactionId`，其他状态有 `cancelled`、`expired`、`replaced`、`invalid`。确认返回 `false` 表示明确否决。选项用 `{ id, label, value }` 定义，平台按 ID 回传，插件获得原始类型的值。多人投票返回可调用 `snapshot()` 和 `close()` 的句柄，`await handle.result` 得到最终计票。
 
+需要跨越进程重启或插件重载的长周期审批流、多步表单、菜单和投票，可使用 `ctx.interaction(name, handler)` 注册命名持久化交互处理器。状态与选票保存在 SQLite 中，默认有效 24 小时（最长 30 天），支持 `confirm`、`select`、`multiSelect`、`form`、`menu`、`poll` 以及 `get`、`list`、`snapshot`、`close`、`cancel` 查询管理；停机期间到期的实例会在重启后自动补结算。
+
 ### 渐进式回复
 
 ```ts
