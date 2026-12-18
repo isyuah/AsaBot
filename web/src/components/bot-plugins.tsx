@@ -10,7 +10,7 @@ import {
   Switch,
 } from '@asabot/panel-ui'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, Puzzle, Search, Settings2, X } from 'lucide-react'
+import { ChevronDown, Puzzle, Search, Settings2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { api } from '../lib/api.ts'
 import { botDisplayName, invalidatePolicies, pluginPath } from '../lib/management.ts'
@@ -60,26 +60,16 @@ export function BotPlugins({
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2.5">
-        <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
-          <Input
-            aria-label="搜索机器人插件"
-            icon={<Search />}
-            placeholder="搜索插件名称或说明"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            className={query ? 'pr-8' : undefined}
-          />
-          {query && (
-            <button
-              type="button"
-              aria-label="清空搜索"
-              onClick={() => setQuery('')}
-              className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer text-fg-3 hover:text-fg"
-            >
-              <X className="size-3.5" />
-            </button>
-          )}
-        </div>
+        <Input
+          aria-label="搜索机器人插件"
+          icon={<Search />}
+          placeholder="搜索插件名称或说明"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          onClear={() => setQuery('')}
+          clearLabel="清空搜索"
+          className="min-w-[200px] flex-1 sm:max-w-xs"
+        />
         <Segmented
           size="sm"
           value={filter}

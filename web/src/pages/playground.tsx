@@ -128,6 +128,7 @@ export function PlaygroundPage() {
 
   useEffect(() => {
     if (draft === null) return
+    setHistoryIndex(-1)
     setInput(draft)
     playgroundDraft.set(null)
     inputRef.current?.focus()
@@ -284,12 +285,18 @@ export function PlaygroundPage() {
     }
     if (event.key === 'ArrowUp' && !event.shiftKey && !event.nativeEvent.isComposing) {
       const target = event.currentTarget
-      if (target.selectionStart === 0 && target.selectionEnd === 0 && sentHistory.length > 0) {
+      const onFirstLine =
+        target.selectionStart === target.selectionEnd &&
+        !target.value.slice(0, target.selectionStart).includes('\n')
+      if (onFirstLine && sentHistory.length > 0) {
         event.preventDefault()
         if (historyIndex === -1) draftBeforeHistory.current = input
         const next = Math.min(historyIndex + 1, sentHistory.length - 1)
+        const nextText = sentHistory[next] ?? ''
         setHistoryIndex(next)
-        setInput(sentHistory[next] ?? '')
+        setInput(nextText)
+        const cursor = nextText.includes('\n') ? 0 : nextText.length
+        window.requestAnimationFrame(() => inputRef.current?.setSelectionRange(cursor, cursor))
       }
       return
     }
@@ -300,11 +307,18 @@ export function PlaygroundPage() {
       historyIndex !== -1
     ) {
       const target = event.currentTarget
-      if (target.selectionStart === target.value.length && target.selectionEnd === target.value.length) {
+      const onLastLine =
+        target.selectionStart === target.selectionEnd &&
+        !target.value.slice(target.selectionEnd).includes('\n')
+      if (onLastLine) {
         event.preventDefault()
         const next = historyIndex - 1
+        const nextText = next === -1 ? draftBeforeHistory.current : (sentHistory[next] ?? '')
         setHistoryIndex(next)
-        setInput(next === -1 ? draftBeforeHistory.current : (sentHistory[next] ?? ''))
+        setInput(nextText)
+        window.requestAnimationFrame(() =>
+          inputRef.current?.setSelectionRange(nextText.length, nextText.length),
+        )
       }
     }
   }
@@ -385,7 +399,7 @@ export function PlaygroundPage() {
                 {[
                   {
                     label: '普通成员',
-                    active: !superuser && role === 'member',
+                    active: mode === 'group' ? !superuser && role === 'member' : !superuser,
                     apply: () => {
                       setUserId('10001')
                       setNickname('测试用户')
@@ -393,16 +407,20 @@ export function PlaygroundPage() {
                       setSuperuser(false)
                     },
                   },
-                  {
-                    label: '群管理员',
-                    active: !superuser && role === 'admin',
-                    apply: () => {
-                      setUserId('10002')
-                      setNickname('群管理员')
-                      setRole('admin')
-                      setSuperuser(false)
-                    },
-                  },
+                  ...(mode === 'group'
+                    ? [
+                        {
+                          label: '群管理员',
+                          active: !superuser && role === 'admin',
+                          apply: () => {
+                            setUserId('10002')
+                            setNickname('群管理员')
+                            setRole('admin')
+                            setSuperuser(false)
+                          },
+                        },
+                      ]
+                    : []),
                   {
                     label: '超级用户',
                     active: superuser,
@@ -570,6 +588,7 @@ export function PlaygroundPage() {
                     key={command.path}
                     type="button"
                     onClick={() => {
+                      setHistoryIndex(-1)
                       setInput(`/${command.path} `)
                       inputRef.current?.focus()
                     }}
@@ -676,7 +695,10 @@ export function PlaygroundPage() {
                 rows={1}
                 value={input}
                 placeholder="输入消息，回车发送，Shift + 回车换行；可以直接粘贴图片"
-                onChange={(event) => setInput(event.target.value)}
+                onChange={(event) => {
+                  setHistoryIndex(-1)
+                  setInput(event.target.value)
+                }}
                 onKeyDown={onKeyDown}
                 onPaste={(event) => {
                   const file = [...event.clipboardData.files].find((item) => item.type.startsWith('image/'))

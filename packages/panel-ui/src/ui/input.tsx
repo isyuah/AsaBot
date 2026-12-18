@@ -1,3 +1,4 @@
+import { X } from 'lucide-react'
 import { forwardRef, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react'
 import { cn } from '../utils.ts'
 
@@ -6,15 +7,38 @@ const fieldBase =
 
 export const Input = forwardRef<
   HTMLInputElement,
-  InputHTMLAttributes<HTMLInputElement> & { icon?: ReactNode }
->(function Input({ className, icon, ...props }, ref) {
-  if (!icon) return <input ref={ref} className={cn(fieldBase, 'h-9 px-3', className)} {...props} />
+  InputHTMLAttributes<HTMLInputElement> & {
+    icon?: ReactNode
+    onClear?: () => void
+    clearLabel?: string
+  }
+>(function Input({ className, icon, onClear, clearLabel = '清空', ...props }, ref) {
+  const hasValue = typeof props.value === 'string' ? props.value.length > 0 : Boolean(props.value)
+  const showClear = Boolean(onClear && hasValue && !props.disabled && !props.readOnly)
+  if (!icon && !onClear)
+    return <input ref={ref} className={cn(fieldBase, 'h-9 px-3', className)} {...props} />
   return (
     <div className={cn('relative', className)}>
-      <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-3 [&>svg]:size-4">
-        {icon}
-      </span>
-      <input ref={ref} className={cn(fieldBase, 'h-9 pr-3 pl-9')} {...props} />
+      {icon && (
+        <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-3 [&>svg]:size-4">
+          {icon}
+        </span>
+      )}
+      <input
+        ref={ref}
+        className={cn(fieldBase, 'h-9', icon ? 'pl-9' : 'pl-3', showClear ? 'pr-8' : 'pr-3')}
+        {...props}
+      />
+      {showClear && (
+        <button
+          type="button"
+          aria-label={clearLabel}
+          onClick={onClear}
+          className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer text-fg-3 hover:text-fg"
+        >
+          <X className="size-3.5" />
+        </button>
+      )}
     </div>
   )
 })

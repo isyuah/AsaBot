@@ -14,7 +14,7 @@ import {
   softSpring,
 } from '@asabot/panel-ui'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Ban, CheckCircle2, Plus, Search, ShieldCheck, Trash2, User, Users, X } from 'lucide-react'
+import { Ban, CheckCircle2, Plus, Search, ShieldCheck, Trash2, User, Users } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { type FormEvent, useState } from 'react'
 import { toast } from 'sonner'
@@ -73,26 +73,16 @@ export function AclPage() {
         description="超管始终不受限制。用户和群两个维度分别生效：某一维度的白名单为空时，不限制这个维度。"
       />
       <div className="mb-3 flex flex-wrap items-center gap-2.5">
-        <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
-          <Input
-            aria-label="搜索访问控制规则"
-            icon={<Search />}
-            placeholder="搜索用户 ID、群 ID 或平台"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            className={query ? 'pr-8' : undefined}
-          />
-          {query && (
-            <button
-              type="button"
-              aria-label="清空搜索"
-              onClick={() => setQuery('')}
-              className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer text-fg-3 hover:text-fg"
-            >
-              <X className="size-3.5" />
-            </button>
-          )}
-        </div>
+        <Input
+          aria-label="搜索访问控制规则"
+          icon={<Search />}
+          placeholder="搜索用户 ID、群 ID 或平台"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          onClear={() => setQuery('')}
+          clearLabel="清空搜索"
+          className="min-w-[200px] flex-1 sm:max-w-xs"
+        />
         <Segmented
           size="sm"
           value={subjectFilter}

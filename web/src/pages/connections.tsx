@@ -160,7 +160,7 @@ function ConnectionEditor({
     setFormVersion((version) => version + 1)
     setScanning(false)
     toast.success('连接已保存')
-    navigate(connectionPath(connectionId))
+    navigate(connectionPath(connectionId), { force: true })
   }
   const save = useMutation({
     mutationFn: (value: Omit<ConnectionInput, 'id' | 'adapter'>) =>
@@ -176,7 +176,7 @@ function ConnectionEditor({
     mutationFn: () => api.deleteConnection(id),
     onSuccess: () => {
       invalidate()
-      navigate('/bots/connections')
+      navigate('/bots/connections', { force: true })
       toast.success('连接已删除')
     },
   })

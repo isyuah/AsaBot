@@ -1,8 +1,8 @@
 import { Button, cn, Kbd, Logo, Skeleton, StatusDot, softSpring, spring, Tooltip } from '@asabot/panel-ui'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { LogOut, Menu as MenuIcon, Monitor, Moon, RefreshCw, Search, Sun, WifiOff } from 'lucide-react'
-import { AnimatePresence, motion } from 'motion/react'
-import { type ComponentType, lazy, type ReactNode, Suspense, useEffect, useState } from 'react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { type ComponentType, lazy, type ReactNode, Suspense, useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api.ts'
 import { useConnection } from '../../lib/realtime.tsx'
 import { Link, usePath } from '../../lib/router.tsx'
@@ -90,6 +90,7 @@ function useNavGroups(): { label: string; items: NavItem[] }[] {
 
 export function Shell() {
   const path = usePath()
+  const reducedMotion = useReducedMotion()
   const [mobileOpen, setMobileOpen] = useState(false)
   const groups = useNavGroups()
   const route = resolveRoute(path)
@@ -174,9 +175,9 @@ export function Shell() {
         >
           <motion.div
             key={key}
-            initial={{ opacity: 0, y: 4 }}
+            initial={{ opacity: 0, y: reducedMotion ? 0 : 4 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
+            transition={reducedMotion ? { duration: 0 } : { duration: 0.14, ease: 'easeOut' }}
             className={cn(
               'mx-auto w-full max-w-[1180px] px-5 lg:px-10',
               pluginPage ? 'flex h-full min-h-0 flex-col py-4 lg:py-5' : 'py-7 lg:py-9',
@@ -309,24 +310,36 @@ function NavLink({
 
 function ConnectionBanner() {
   const connection = useConnection()
-  const client = useQueryClient()
+  const reducedMotion = useReducedMotion()
   const [visible, setVisible] = useState(false)
-  const [wasDisconnected, setWasDisconnected] = useState(false)
+  const disconnectedRef = useRef(false)
+  const shownRef = useRef(false)
+  const timerRef = useRef<number | undefined>(undefined)
 
   useEffect(() => {
+    if (connection === 'open') {
+      disconnectedRef.current = false
+      shownRef.current = false
+      window.clearTimeout(timerRef.current)
+      timerRef.current = undefined
+      setVisible(false)
+      return
+    }
     if (connection === 'closed') {
-      const timer = window.setTimeout(() => {
-        setVisible(true)
-        setWasDisconnected(true)
-      }, 2500)
-      return () => window.clearTimeout(timer)
+      disconnectedRef.current = true
+      if (!shownRef.current && timerRef.current === undefined) {
+        timerRef.current = window.setTimeout(() => {
+          timerRef.current = undefined
+          if (disconnectedRef.current) {
+            shownRef.current = true
+            setVisible(true)
+          }
+        }, 2500)
+      }
     }
-    setVisible(false)
-    if (connection === 'open' && wasDisconnected) {
-      setWasDisconnected(false)
-      void client.invalidateQueries()
-    }
-  }, [connection, wasDisconnected, client])
+  }, [connection])
+
+  useEffect(() => () => window.clearTimeout(timerRef.current), [])
 
   return (
     <AnimatePresence>
@@ -336,7 +349,7 @@ function ConnectionBanner() {
           initial={{ opacity: 0, height: 0 }}
           animate={{ opacity: 1, height: 'auto' }}
           exit={{ opacity: 0, height: 0 }}
-          transition={{ duration: 0.18 }}
+          transition={reducedMotion ? { duration: 0 } : { duration: 0.18 }}
           className="overflow-hidden border-b border-danger/20 bg-danger-soft text-danger"
         >
           <div className="mx-auto flex max-w-[1180px] items-center justify-between gap-3 px-5 py-2 text-[12.5px] lg:px-10">

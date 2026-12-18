@@ -176,12 +176,32 @@ export function SchemaForm({
     const keys = Object.keys(issues)
     if (keys.length === 0) return
     const firstKey = keys[0]
-    const target =
-      (firstKey ? document.getElementById(`field-${firstKey.replace(/\./g, '-')}`) : null) ??
-      formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')
-    if (!target) return
-    target.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    if (typeof target.focus === 'function') target.focus({ preventScroll: true })
+    const findTarget = (): HTMLElement | null => {
+      const root = formRef.current
+      if (!root) return null
+      if (firstKey) {
+        const id = `field-${firstKey.replace(/\./g, '-')}`
+        const selector = `#${typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(id) : id}`
+        const byId = root.querySelector<HTMLElement>(selector)
+        if (byId) return byId
+      }
+      return root.querySelector<HTMLElement>('[aria-invalid="true"]')
+    }
+    const focusTarget = (target: HTMLElement) => {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      if (typeof target.focus === 'function') target.focus({ preventScroll: true })
+    }
+    const immediate = findTarget()
+    if (immediate) {
+      focusTarget(immediate)
+      return
+    }
+    // Wait a frame when a collapsed ObjectFieldset expands in response to the same `issues` update.
+    const frame = window.requestAnimationFrame(() => {
+      const delayed = findTarget()
+      if (delayed) focusTarget(delayed)
+    })
+    return () => window.cancelAnimationFrame(frame)
   }, [issues])
 
   const submit = () => {
@@ -458,6 +478,26 @@ function SchemaFields({
   )
 }
 
+function hasRequiredField(schema: JsonSchema): boolean {
+  const properties = schema.properties ?? {}
+  for (const [key, child] of Object.entries(properties)) {
+    if (child.const !== undefined) continue
+    if (schema.required?.includes(key) && child.default === undefined) return true
+    if (typeOf(child) === 'object' && !child.enum && hasRequiredField(child)) return true
+  }
+  return false
+}
+
+function allHaveDefaults(schema: JsonSchema): boolean {
+  const entries = Object.entries(schema.properties ?? {}).filter(([, child]) => child.const === undefined)
+  if (entries.length === 0) return true
+  return entries.every(([, child]) => {
+    if (child.default !== undefined) return true
+    if (typeOf(child) === 'object' && !child.enum) return allHaveDefaults(child)
+    return false
+  })
+}
+
 function ObjectFieldset({
   label,
   schema,
@@ -479,7 +519,8 @@ function ObjectFieldset({
   const prefix = `${path.join('.')}.`
   const hasIssue = Object.keys(issues).some((key) => key === path.join('.') || key.startsWith(prefix))
   const collapsible = count >= 4
-  const [open, setOpen] = useState(!collapsible || hasIssue)
+  const defaultCollapsed = collapsible && !hasIssue && !hasRequiredField(schema) && allHaveDefaults(schema)
+  const [open, setOpen] = useState(!defaultCollapsed)
 
   useEffect(() => {
     if (hasIssue) setOpen(true)

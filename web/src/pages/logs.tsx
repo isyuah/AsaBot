@@ -95,11 +95,12 @@ export function LogsPage() {
 
   // Debounce syncing the search box into the URL to avoid history rate limits while typing.
   useEffect(() => {
-    if (query === urlQuery) return
+    const trimmed = query.trim()
+    if (trimmed === urlQuery) return
     const timer = window.setTimeout(() => {
-      prevUrlQuery.current = query
+      prevUrlQuery.current = trimmed
       replaceLogParams((params) => {
-        if (query) params.set('q', query)
+        if (trimmed) params.set('q', trimmed)
         else params.delete('q')
       })
     }, 250)
@@ -113,7 +114,12 @@ export function LogsPage() {
   }, [confirmClear])
 
   const source = paused && snapshot ? snapshot : live
-  const pausedNewCount = paused && snapshot ? Math.max(0, live.length - snapshot.length) : 0
+  const pausedNewCount = useMemo(() => {
+    if (!paused || !snapshot) return 0
+    const lastSeq = snapshot.at(-1)?.seq
+    if (lastSeq === undefined) return live.length
+    return live.filter((entry) => entry.seq > lastSeq).length
+  }, [paused, snapshot, live])
   const plugins = useMemo(
     () =>
       [
@@ -174,6 +180,8 @@ export function LogsPage() {
                   return
                 }
                 setConfirmClear(false)
+                setPaused(false)
+                setSnapshot(null)
                 clear()
               }}
             >
@@ -195,13 +203,13 @@ export function LogsPage() {
               type="button"
               aria-label="清除来源范围"
               className="rounded p-1 hover:bg-surface-2"
-              onClick={() => {
-                const params = new URLSearchParams(scope)
-                params.delete('connectionId')
-                params.delete('selfId')
-                params.delete('platform')
-                navigate(`/logs${params.size ? `?${params}` : ''}`)
-              }}
+              onClick={() =>
+                replaceLogParams((params) => {
+                  params.delete('connectionId')
+                  params.delete('selfId')
+                  params.delete('platform')
+                })
+              }
             >
               <X className="size-3.5" />
             </button>
@@ -246,6 +254,8 @@ export function LogsPage() {
           placeholder="搜索日志内容"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
+          onClear={() => setQuery('')}
+          clearLabel="清空搜索"
           className="ml-auto w-64"
         />
       </div>
