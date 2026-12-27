@@ -29,7 +29,7 @@ describe('package market', () => {
         type: 'module',
         main: 'index.js',
         keywords,
-        peerDependencies: { '@asabot/core': '^0.2.0 || ^0.3.0 || ^0.4.0 || ^0.5.0' },
+        peerDependencies: { '@asabot/core': '^0.2.0 || ^0.3.0 || ^0.4.0 || ^0.5.0 || ^0.6.0' },
       }),
     )
     await writeFile(join(installedDir, 'index.js'), "export default { name: 'market-fixture', setup() {} }")
@@ -59,7 +59,7 @@ describe('package market', () => {
           version: `1.0.${index}`,
           keywords: index === 51 || index === 0 ? keywords : ['asabot-plugin'],
           peerDependencies: {
-            '@asabot/core': index === 51 ? '^0.2.0 || ^0.3.0 || ^0.4.0 || ^0.5.0' : '^9.0.0',
+            '@asabot/core': index === 51 ? '^0.2.0 || ^0.3.0 || ^0.4.0 || ^0.5.0 || ^0.6.0' : '^9.0.0',
           },
           ...(index === 50 ? { deprecated: 'obsolete' } : {}),
         },

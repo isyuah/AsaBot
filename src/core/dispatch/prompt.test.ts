@@ -1,5 +1,18 @@
-import { describe, expect, it, vi } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { dispatchFixture } from '../../testing/dispatch-fixture.ts'
+
+async function isolatedFixture() {
+  const dataDir = await mkdtemp(join(tmpdir(), 'asabot-prompt-'))
+  const fixture = dispatchFixture({ dataDir })
+  onTestFinished(async () => {
+    await fixture.app.stop()
+    await rm(dataDir, { recursive: true, force: true })
+  })
+  return fixture
+}
 
 describe('session.prompt', () => {
   it('gives a message to the user-scoped prompt before a channel-scoped one', async () => {
@@ -102,7 +115,7 @@ describe('session.prompt', () => {
   })
 
   it('ends pending prompts when the app stops', async () => {
-    const { app, session } = dispatchFixture()
+    const { app, session } = await isolatedFixture()
     await app.start()
     const prompt = session('start').prompt()
     const rejection = expect(prompt).rejects.toMatchObject({ name: 'AbortError' })
@@ -124,7 +137,7 @@ describe('session.prompt', () => {
   })
 
   it('stops a command awaiting a prompt without an error log', async () => {
-    const { app, say } = dispatchFixture()
+    const { app, say } = await isolatedFixture()
     const error = vi.spyOn(app.logger, 'error')
     let started!: () => void
     const ready = new Promise<void>((resolve) => {
